@@ -1,0 +1,61 @@
+name: tsan
+# TSan ctest sweep of C libraries off the shared host. Public repo (free Actions minutes). made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      targets: {description: "space-separated: libxml2 curl libevent openssl", default: "libxml2 curl libevent"}
+      runs: {default: "4"}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: {list: "${{ steps.m.outputs.list }}"}
+    steps:
+      - id: m
+        run: echo "list=$(echo '${{ inputs.targets }}' | tr ' ' '\n' | grep . | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+  tsan:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy: {fail-fast: false, matrix: {t: "${{ fromJSON(needs.plan.outputs.list) }}"}}
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build autoconf automake libtool pkg-config libssl-dev zlib1g-dev libpsl-dev libidn2-dev libnghttp2-dev libgtest-dev libgmock-dev libabsl-dev libbenchmark-dev
+      - run: sudo sysctl vm.mmap_rnd_bits=28 || true
+      - name: preflight
+        run: |
+          printf '#include <pthread.h>\nint c;void*f(void*a){c++;return 0;}int main(){pthread_t a,b;pthread_create(&a,0,f,0);pthread_create(&b,0,f,0);pthread_join(a,0);pthread_join(b,0);return 0;}' > pf.c
+          clang -fsanitize=thread -g pf.c -o pf -lpthread
+          for i in 1 2 3 4 5 6; do ./pf 2>&1 | grep -q "data race" && echo PF_OK && exit 0; done; echo PF_FAIL; exit 1
+      - name: build+run
+        run: |
+          set +e
+          F="-fsanitize=thread -g -O1 -fno-omit-frame-pointer"
+          export CC=clang CXX=clang++ TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1"
+          case "${{ matrix.t }}" in
+            libxml2) git clone -q --depth 1 https://github.com/GNOME/libxml2 s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_THREADS=ON ;;
+            curl) git clone -q --depth 1 https://github.com/curl/curl s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DCURL_USE_OPENSSL=ON -DBUILD_TESTING=ON -DCURL_ENABLE_SSL=ON ;;
+            libevent) git clone -q --depth 1 https://github.com/libevent/libevent s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" ;;
+            abseil) git clone -q --depth 1 https://github.com/abseil/abseil-cpp s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DABSL_BUILD_TESTING=ON -DABSL_USE_EXTERNAL_GOOGLETEST=ON -DABSL_FIND_GOOGLETEST=ON -DCMAKE_CXX_STANDARD=17 ;;
+            re2) git clone -q --depth 1 https://github.com/google/re2 s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DRE2_BUILD_TESTING=ON ;;
+            leveldb) git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/google/leveldb s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DLEVELDB_BUILD_TESTS=ON -DLEVELDB_BUILD_BENCHMARKS=OFF ;;
+            protobuf) git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/protocolbuffers/protobuf s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -Dprotobuf_BUILD_TESTS=ON -Dprotobuf_ABSL_PROVIDER=module -Dprotobuf_BUILD_CONFORMANCE=OFF ;;
+          esac
+          echo "commit $(git -C s rev-parse HEAD)" | tee meta.txt
+          cmake --build b -j4 > build.log 2>&1 || { tail -n 30 build.log; exit 1; }
+          cd b
+          if [ "${{ matrix.t }}" = curl ]; then
+            for i in $(seq 1 ${{ inputs.runs }}); do
+              ninja -j4 testdeps >/dev/null 2>&1
+              ninja test-nonflaky > ../run$i.log 2>&1
+              grep -E "TESTDONE|tests? (out of|failed)|SUMMARY: Thread" ../run$i.log | tail -n 3
+            done
+            cd ..; echo "== EXERCISED"; grep -h -E "TESTDONE" run*.log | sort | uniq -c
+            echo "== TSAN SUMMARIES"; grep -h "SUMMARY: ThreadSanitizer" run*.log | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn
+            exit 0
+          fi
+          for i in $(seq 1 ${{ inputs.runs }}); do setarch x86_64 -R ctest -j2 --timeout 180 --output-on-failure > ../run$i.log 2>&1; tail -n 4 ../run$i.log; done
+          cd ..
+          echo "== EXERCISED"; grep -h -E "tests passed|Skipped|Not Run" run*.log | sort | uniq -c
+          echo "== TSAN SUMMARIES"; grep -h "SUMMARY: ThreadSanitizer" run*.log | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "tsan-${{ matrix.t }}", path: "run*.log\nmeta.txt\nbuild.log"}
