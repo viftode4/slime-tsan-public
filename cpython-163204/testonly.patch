@@ -1,0 +1,32 @@
+diff -ruN a/Lib/test/test_io/test_free_threading.py b/Lib/test/test_io/test_free_threading.py
+--- a/Lib/test/test_io/test_free_threading.py	2026-12-06 13:31:36.230255993 +0000
++++ b/Lib/test/test_io/test_free_threading.py	2026-12-06 13:31:36.266255596 +0000
+@@ -181,6 +181,28 @@
+         with threading_helper.start_threads(threads):
+             pass
+ 
++    @threading_helper.requires_working_threading()
++    @threading_helper.reap_threads
++    def test_concurrent_write_to_shared_initial_bytes(self):
++        # gh-163204: the first write() to a BytesIO created from a bytes
++        # object copies the buffer and then releases the bytes object.  That
++        # can block when the bytes object belongs to another thread, which
++        # suspends the critical section of the BytesIO, and other threads
++        # could change the position meanwhile.  The first write() then
++        # copied its data past the end of the new buffer.
++        data = bytes(range(256)) * 4
++        shared = [self.ioclass()]
++        loops = 5000
++
++        def worker():
++            for _ in range(loops):
++                if randint(0, 1):
++                    shared[0].write(b"x" * randint(0, 1023))
++                else:
++                    shared[0] = self.ioclass(data)
++
++        run_concurrently(worker_func=worker, nthreads=4)
++
+ 
+ class IncrementalNewlineDecoderTest(TestCase):
+     def make_decoder(self):

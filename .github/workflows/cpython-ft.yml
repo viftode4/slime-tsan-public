@@ -12,6 +12,8 @@ on:
       oses: {description: "JSON list of runners", default: '["ubuntu-24.04","ubuntu-24.04-arm"]'}
       tag: {description: "label for the artifact names", default: "base"}
       gdbfn: {description: "if set: also run the first seed under gdb with a backtrace breakpoint on this function", default: ""}
+      unittest: {description: "if set: also run ./python -m test with these arguments, unitreps times", default: ""}
+      unitreps: {description: "repetitions of the unittest step", default: "10"}
 jobs:
   ft:
     runs-on: ${{ matrix.os }}
@@ -30,6 +32,8 @@ jobs:
       OSNAME: ${{ matrix.os }}
       PATCH: ${{ inputs.patch }}
       GDBFN: ${{ inputs.gdbfn }}
+      UNITTEST: ${{ inputs.unittest }}
+      UNITREPS: ${{ inputs.unitreps }}
     steps:
       - uses: actions/checkout@v4
       - name: deps
@@ -61,6 +65,19 @@ jobs:
           for s in $SEEDS; do
             timeout 900 "$GITHUB_WORKSPACE/cpython/python" -I -B -X faulthandler /tmp/repro.py "$s" "$DURATION" > "$GITHUB_WORKSPACE/out/seed$s.log" 2>&1
             echo "seed $s rc=$?" | tee -a "$GITHUB_WORKSPACE/out/summary.txt"
+          done || true
+        continue-on-error: true
+      - name: unittest
+        if: ${{ inputs.unittest != '' }}
+        run: |
+          mkdir -p out
+          SUP="$PWD/cpython/Tools/tsan/suppressions_free_threading.txt"
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1"
+          if [ -f "$SUP" ]; then export TSAN_OPTIONS="$TSAN_OPTIONS:suppressions=$SUP"; fi
+          cd cpython
+          for i in $(seq 1 "$UNITREPS"); do
+            timeout 900 ./python -m test $UNITTEST -v > "$GITHUB_WORKSPACE/out/unit$i.log" 2>&1
+            echo "unittest rep $i rc=$?" | tee -a "$GITHUB_WORKSPACE/out/summary.txt"
           done || true
         continue-on-error: true
       - name: gdb

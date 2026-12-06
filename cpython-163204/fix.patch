@@ -1,0 +1,202 @@
+diff -ruN a/Lib/test/test_io/test_free_threading.py b/Lib/test/test_io/test_free_threading.py
+--- a/Lib/test/test_io/test_free_threading.py	2026-12-06 13:31:19.785437435 +0000
++++ b/Lib/test/test_io/test_free_threading.py	2026-12-06 13:31:19.706438306 +0000
+@@ -181,6 +181,28 @@
+         with threading_helper.start_threads(threads):
+             pass
+ 
++    @threading_helper.requires_working_threading()
++    @threading_helper.reap_threads
++    def test_concurrent_write_to_shared_initial_bytes(self):
++        # gh-163204: the first write() to a BytesIO created from a bytes
++        # object copies the buffer and then releases the bytes object.  That
++        # can block when the bytes object belongs to another thread, which
++        # suspends the critical section of the BytesIO, and other threads
++        # could change the position meanwhile.  The first write() then
++        # copied its data past the end of the new buffer.
++        data = bytes(range(256)) * 4
++        shared = [self.ioclass()]
++        loops = 5000
++
++        def worker():
++            for _ in range(loops):
++                if randint(0, 1):
++                    shared[0].write(b"x" * randint(0, 1023))
++                else:
++                    shared[0] = self.ioclass(data)
++
++        run_concurrently(worker_func=worker, nthreads=4)
++
+ 
+ class IncrementalNewlineDecoderTest(TestCase):
+     def make_decoder(self):
+diff -ruN a/Misc/NEWS.d/next/Library/2026-12-06-13-40-00.gh-issue-163204.bIoWr1.rst b/Misc/NEWS.d/next/Library/2026-12-06-13-40-00.gh-issue-163204.bIoWr1.rst
+--- a/Misc/NEWS.d/next/Library/2026-12-06-13-40-00.gh-issue-163204.bIoWr1.rst	1970-01-01 00:00:00.000000000 +0000
++++ b/Misc/NEWS.d/next/Library/2026-12-06-13-40-00.gh-issue-163204.bIoWr1.rst	2026-12-06 13:31:19.715438207 +0000
+@@ -0,0 +1,4 @@
++Fix a heap buffer overflow in :class:`io.BytesIO` in the free-threaded build:
++:meth:`~io.BufferedIOBase.write` could copy its data past the end of the
++internal buffer when other threads used the same object while it released the
++buffer it had replaced.
+diff -ruN a/Modules/_io/bytesio.c b/Modules/_io/bytesio.c
+--- a/Modules/_io/bytesio.c	2026-12-06 13:31:19.763437678 +0000
++++ b/Modules/_io/bytesio.c	2026-12-06 13:31:19.706438306 +0000
+@@ -162,9 +162,17 @@
+ 
+ /* Internal routine for detaching the shared buffer of BytesIO objects.
+    The caller should ensure that the 'size' argument is non-negative and
+-   not lesser than self->string_size.  Returns 0 on success, -1 otherwise. */
++   not lesser than self->string_size.  Returns 0 on success, -1 otherwise.
++
++   On success the reference to the previous buffer is stored in *old_buf (it
++   is not released here) and the caller must release it with Py_XDECREF()
++   once it has finished using 'self'.  Releasing the last reference held by
++   this thread to an object owned by another thread can block, and a thread
++   that blocks detaches from the interpreter and so releases the critical
++   section of 'self': any other thread may then change self->buf, self->pos
++   and self->string_size before the call returns. */
+ static int
+-unshare_buffer_lock_held(bytesio *self, size_t size)
++unshare_buffer_lock_held(bytesio *self, size_t size, PyObject **old_buf)
+ {
+     _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(self);
+ 
+@@ -177,16 +185,19 @@
+         return -1;
+     memcpy(PyBytes_AS_STRING(new_buf), PyBytes_AS_STRING(self->buf),
+            self->string_size);
+-    Py_SETREF(self->buf, new_buf);
++    *old_buf = self->buf;
++    self->buf = new_buf;
+     clear_shared_buf(self);
+     return 0;
+ }
+ 
+ /* Internal routine for changing the size of the buffer of BytesIO objects.
+    The caller should ensure that the 'size' argument is non-negative.  Returns
+-   0 on success, -1 otherwise. */
++   0 on success, -1 otherwise.  *old_buf is set to the previous buffer if it
++   was replaced, see unshare_buffer_lock_held(); the caller must initialize
++   it to NULL and release it with Py_XDECREF(). */
+ static int
+-resize_buffer_lock_held(bytesio *self, size_t size)
++resize_buffer_lock_held(bytesio *self, size_t size, PyObject **old_buf)
+ {
+     _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(self);
+ 
+@@ -223,7 +234,7 @@
+     }
+ 
+     if (SHARED_BUF(self)) {
+-        if (unshare_buffer_lock_held(self, alloc) < 0)
++        if (unshare_buffer_lock_held(self, alloc, old_buf) < 0)
+             return -1;
+     }
+     else {
+@@ -250,6 +261,9 @@
+ 
+     Py_buffer buf;
+     Py_ssize_t len;
++    /* The replaced buffer, released at the end: that can block, see
++       unshare_buffer_lock_held(). */
++    PyObject *old_buf = NULL;
+     if (PyObject_GetBuffer(b, &buf, PyBUF_CONTIG_RO) < 0) {
+         return -1;
+     }
+@@ -267,13 +281,14 @@
+     assert(self->pos >= 0);
+     size_t endpos = (size_t)self->pos + len;
+     if (endpos > (size_t)PyBytes_GET_SIZE(self->buf)) {
+-        if (resize_buffer_lock_held(self, endpos) < 0) {
++        if (resize_buffer_lock_held(self, endpos, &old_buf) < 0) {
+             len = -1;
+             goto done;
+         }
+     }
+     else if (SHARED_BUF(self)) {
+-        if (unshare_buffer_lock_held(self, Py_MAX(endpos, (size_t)self->string_size)) < 0) {
++        if (unshare_buffer_lock_held(self, Py_MAX(endpos, (size_t)self->string_size),
++                                     &old_buf) < 0) {
+             len = -1;
+             goto done;
+         }
+@@ -305,6 +320,7 @@
+ 
+   done:
+     PyBuffer_Release(&buf);
++    Py_XDECREF(old_buf);
+     return len;
+ }
+ 
+@@ -429,9 +445,10 @@
+         return PyBytes_FromStringAndSize(PyBytes_AS_STRING(self->buf),
+                                          self->string_size);
+ 
++    PyObject *old_buf = NULL;
+     if (self->string_size != PyBytes_GET_SIZE(self->buf)) {
+         if (SHARED_BUF(self)) {
+-            if (unshare_buffer_lock_held(self, self->string_size) < 0)
++            if (unshare_buffer_lock_held(self, self->string_size, &old_buf) < 0)
+                 return NULL;
+         }
+         else {
+@@ -440,7 +457,9 @@
+         }
+     }
+     set_shared_buf(self);
+-    return Py_NewRef(self->buf);
++    PyObject *res = Py_NewRef(self->buf);
++    Py_XDECREF(old_buf);
++    return res;
+ }
+ 
+ /*[clinic input]
+@@ -770,11 +789,13 @@
+ 
+     if (new_size < self->string_size) {
+         Py_ssize_t old_string_size = self->string_size;
++        PyObject *old_buf = NULL;
+         self->string_size = new_size;
+-        if (resize_buffer_lock_held(self, new_size) < 0) {
++        if (resize_buffer_lock_held(self, new_size, &old_buf) < 0) {
+             self->string_size = old_string_size;
+             return NULL;
+         }
++        Py_XDECREF(old_buf);
+     }
+ 
+     return PyLong_FromSsize_t(new_size);
+@@ -1144,9 +1165,13 @@
+ 
+     if (initvalue && initvalue != Py_None) {
+         if (PyBytes_CheckExact(initvalue)) {
+-            Py_XSETREF(self->buf, Py_NewRef(initvalue));
++            PyObject *old_buf = self->buf;
++            self->buf = Py_NewRef(initvalue);
+             clear_shared_buf(self);
+             self->string_size = PyBytes_GET_SIZE(initvalue);
++            /* Last, as releasing the old buffer can block, see
++               unshare_buffer_lock_held(). */
++            Py_XDECREF(old_buf);
+         }
+         else {
+             PyObject *res;
+@@ -1280,8 +1305,9 @@
+     if (check_closed(b)) {
+         return -1;
+     }
++    PyObject *old_buf = NULL;
+     if (FT_ATOMIC_LOAD_SSIZE_RELAXED(b->exports) == 0 && SHARED_BUF(b)) {
+-        if (unshare_buffer_lock_held(b, b->string_size) < 0)
++        if (unshare_buffer_lock_held(b, b->string_size, &old_buf) < 0)
+             return -1;
+     }
+ 
+@@ -1293,6 +1319,7 @@
+        while the buffer is exported. */
+     view->internal = Py_NewRef(b->buf);
+     FT_ATOMIC_ADD_SSIZE(b->exports, 1);
++    Py_XDECREF(old_buf);
+     return 0;
+ }
+ 
