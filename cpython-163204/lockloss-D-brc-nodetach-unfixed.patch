@@ -1,0 +1,23 @@
+--- a/Python/brc.c	2026-12-06 14:30:32.545704936 +0000
++++ b/Python/brc.c	2026-12-06 14:30:50.657508176 +0000
+@@ -21,6 +21,7 @@
+ #include "pycore_brc.h"         // struct _brc_thread_state
+ #include "pycore_ceval.h"       // _Py_set_eval_breaker_bit
+ #include "pycore_llist.h"       // struct llist_node
++#include "pycore_lock.h"        // PyMutex_LockFlags()
+ #include "pycore_pystate.h"     // _PyThreadStateImpl
+ 
+ #ifdef Py_GIL_DISABLED
+@@ -86,7 +87,11 @@
+     }
+ 
+     struct _brc_bucket *bucket = get_bucket(interp, ob_tid);
+-    PyMutex_Lock(&bucket->mutex);
++    // Py_DECREF is called from inside critical sections and other places that
++    // cannot tolerate being detached: detaching here would suspend (unlock)
++    // every critical section the thread holds. Nothing run under this mutex
++    // detaches, reaches a safepoint or stops the world (see pycore_lock.h).
++    PyMutex_LockFlags(&bucket->mutex, _Py_LOCK_DONT_DETACH);
+     _PyThreadStateImpl *tstate = find_thread_state(bucket, ob_tid);
+     if (tstate == NULL) {
+         // If we didn't find the owning thread then it must have already exited.
