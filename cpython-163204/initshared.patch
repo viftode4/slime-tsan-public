@@ -1,0 +1,11 @@
+--- a/Modules/_io/bytesio.c	2026-12-06 13:10:30.700346245 +0000
++++ b/Modules/_io/bytesio.c	2026-12-06 13:10:31.678335655 +0000
+@@ -1145,7 +1145,7 @@
+     if (initvalue && initvalue != Py_None) {
+         if (PyBytes_CheckExact(initvalue)) {
+             Py_XSETREF(self->buf, Py_NewRef(initvalue));
+-            clear_shared_buf(self);
++            set_shared_buf(self);
+             self->string_size = PyBytes_GET_SIZE(initvalue);
+         }
+         else {

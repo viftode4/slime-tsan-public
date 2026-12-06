@@ -7,6 +7,10 @@ on:
       repro: {description: "script under this repo", default: "cpython-163204/repro.py"}
       seeds: {description: "space-separated seeds", default: "501 502 503 504 505 506"}
       duration: {description: "seconds per run", default: "20"}
+      patch: {description: "unified diff in this repo applied to cpython before building (empty = none)", default: ""}
+      variants: {description: "JSON list of build variants", default: '["debug","release","tsan"]'}
+      oses: {description: "JSON list of runners", default: '["ubuntu-24.04","ubuntu-24.04-arm"]'}
+      tag: {description: "label for the artifact names", default: "base"}
 jobs:
   ft:
     runs-on: ${{ matrix.os }}
@@ -14,8 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        variant: [debug, release, tsan]
+        os: ${{ fromJSON(inputs.oses) }}
+        variant: ${{ fromJSON(inputs.variants) }}
     env:
       REF: ${{ inputs.ref }}
       REPRO: ${{ inputs.repro }}
@@ -23,6 +27,7 @@ jobs:
       DURATION: ${{ inputs.duration }}
       VARIANT: ${{ matrix.variant }}
       OSNAME: ${{ matrix.os }}
+      PATCH: ${{ inputs.patch }}
     steps:
       - uses: actions/checkout@v4
       - name: deps
@@ -34,6 +39,7 @@ jobs:
           git clone -q https://github.com/python/cpython cpython
           git -C cpython checkout -q "$REF"
           echo "commit $(git -C cpython rev-parse HEAD)" | tee meta.txt
+          if [ -n "$PATCH" ]; then git -C cpython apply --verbose "$GITHUB_WORKSPACE/$PATCH" && echo "patch $PATCH applied" | tee -a meta.txt; fi
           cd cpython
           case "$VARIANT" in
             debug) ./configure -q --disable-gil --with-pydebug ;;
@@ -65,7 +71,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.os }}-${{ matrix.variant }}
+          name: ${{ inputs.tag }}-${{ matrix.os }}-${{ matrix.variant }}
           path: |
             out
             meta.txt

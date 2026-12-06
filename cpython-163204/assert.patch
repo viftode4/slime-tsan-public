@@ -1,0 +1,29 @@
+--- a/Modules/_io/bytesio.c	2026-12-06 13:10:30.700346245 +0000
++++ b/Modules/_io/bytesio.c	2026-12-06 13:10:31.093341989 +0000
+@@ -175,6 +175,8 @@
+     new_buf = PyBytes_FromStringAndSize(NULL, size);
+     if (new_buf == NULL)
+         return -1;
++    assert((size_t)self->string_size <= (size_t)PyBytes_GET_SIZE(self->buf));
++    assert(PyBytes_AS_STRING(self->buf)[PyBytes_GET_SIZE(self->buf)] == 0);
+     memcpy(PyBytes_AS_STRING(new_buf), PyBytes_AS_STRING(self->buf),
+            self->string_size);
+     Py_SETREF(self->buf, new_buf);
+@@ -265,6 +267,8 @@
+     }
+ 
+     assert(self->pos >= 0);
++    assert(self->string_size <= PyBytes_GET_SIZE(self->buf));
++    assert(PyBytes_AS_STRING(self->buf)[PyBytes_GET_SIZE(self->buf)] == 0);
+     size_t endpos = (size_t)self->pos + len;
+     if (endpos > (size_t)PyBytes_GET_SIZE(self->buf)) {
+         if (resize_buffer_lock_held(self, endpos) < 0) {
+@@ -293,6 +297,8 @@
+                (self->pos - self->string_size) * sizeof(char));
+     }
+ 
++    assert((size_t)self->pos + (size_t)len <= (size_t)PyBytes_GET_SIZE(self->buf));
++    assert(PyBytes_AS_STRING(self->buf)[PyBytes_GET_SIZE(self->buf)] == 0);
+     /* Copy the data to the internal buffer, overwriting some of the existing
+        data if self->pos < self->string_size. */
+     memcpy(PyBytes_AS_STRING(self->buf) + self->pos, buf.buf, len);
