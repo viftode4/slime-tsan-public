@@ -1,0 +1,30 @@
+name: contract
+# Contract-driven thread-safety harness: build a library with TSan, compile a harness against it, run N times. made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      lib: {default: libevent}
+      runs: {default: "6"}
+jobs:
+  h:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build; sudo sysctl vm.mmap_rnd_bits=28 || true
+      - name: run
+        run: |
+          set +e
+          F="-fsanitize=thread -g -O1 -fno-omit-frame-pointer"
+          export CC=clang
+          git clone -q --depth 1 https://github.com/libevent/libevent s
+          cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON -DEVENT__LIBRARY_TYPE=STATIC >/dev/null
+          cmake --build b >/dev/null
+          echo "commit $(git -C s rev-parse HEAD)" | tee out.txt
+          clang $F contract/${{ inputs.lib }}.c -Is/include -Ib/include b/lib/libevent.a b/lib/libevent_pthreads.a -lpthread -o h || exit 1
+          for i in $(seq 1 ${{ inputs.runs }}); do timeout 120 ./h > r$i.log 2>&1; echo "run $i exit=$?" | tee -a out.txt; done
+          grep -h -A12 "WARNING: ThreadSanitizer" r*.log | head -150 >> out.txt
+          grep -h SUMMARY r*.log | sort | uniq -c | tee -a out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: out, path: "out.txt\nr*.log"}
