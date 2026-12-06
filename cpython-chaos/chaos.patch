@@ -55,7 +55,7 @@ diff -ruN a/Python/brc.c b/Python/brc.c
      if (tstate == NULL) {
 diff -ruN a/Python/critical_section.c b/Python/critical_section.c
 --- a/Python/critical_section.c	2026-12-06 14:13:11.952026563 +0000
-+++ b/Python/critical_section.c	2026-12-06 14:13:24.362891298 +0000
++++ b/Python/critical_section.c	2026-12-06 14:23:18.125417889 +0000
 @@ -3,6 +3,7 @@
  #include "pycore_critical_section.h"
  #include "pycore_interp.h"
@@ -64,7 +64,7 @@ diff -ruN a/Python/critical_section.c b/Python/critical_section.c
  
  #ifdef Py_GIL_DISABLED
  static_assert(_Alignof(PyCriticalSection) >= 4,
-@@ -105,6 +106,47 @@
+@@ -105,6 +106,54 @@
  
  // Release all locks held by critical sections. This is called by
  // _PyThreadState_Detach.
@@ -98,14 +98,21 @@ diff -ruN a/Python/critical_section.c b/Python/critical_section.c
 +    if ((rng % (uint32_t)chaos_n) != 0) {
 +        return;
 +    }
-+    PyThreadState *saved = PyEval_SaveThread();   // detach: suspends every critical section of this thread
++    // PYTHON_CHAOS_NODETACH=1 is the control: same delay, but the thread stays attached and keeps its locks.
++    static int nodetach = -1;
++    if (nodetach < 0) {
++        nodetach = getenv("PYTHON_CHAOS_NODETACH") != NULL;
++    }
++    PyThreadState *saved = nodetach ? NULL : PyEval_SaveThread();   // detach: suspends every critical section of this thread
 +    if ((rng >> 8) & 3) {
 +        sched_yield();
 +    }
 +    else {
 +        usleep((rng >> 12) % 200);
 +    }
-+    PyEval_RestoreThread(saved);                  // re-attach: resumes (re-locks) them
++    if (!nodetach) {
++        PyEval_RestoreThread(saved);              // re-attach: resumes (re-locks) them
++    }
 +#endif
 +}
 +

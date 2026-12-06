@@ -61,10 +61,12 @@ def one(name, seed, dur):
     while time.time() < end:
         rnd_round(r, name, min(1.0, max(0.2, end - time.time())))
     print('ok')
-def run_child(name, seed, dur, chaos, gdb=False):
+def run_child(name, seed, dur, chaos, gdb=False, nodetach=False):
     env = dict(os.environ)
+    env.pop('PYTHON_CHAOS_NODETACH', None)
     if chaos: env['PYTHON_CHAOS_DETACH'] = str(chaos)
     else: env.pop('PYTHON_CHAOS_DETACH', None)
+    if nodetach: env['PYTHON_CHAOS_NODETACH'] = '1'
     cmd = [sys.executable, '-B', '-X', 'faulthandler', os.path.abspath(__file__), 'one', name, str(seed), str(dur)]
     if gdb: cmd = ['gdb', '-batch', '-ex', 'set pagination off', '-ex', 'set print thread-events off', '-ex', 'run', '-ex', 'bt 30', '-ex', 'thread apply all bt 8', '--args'] + cmd
     try:
@@ -79,13 +81,19 @@ if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == 'one':
         one(sys.argv[2], int(sys.argv[3]), float(sys.argv[4])); sys.exit(0)
     seed = int(sys.argv[1]); dur = float(sys.argv[2]); N = int(os.environ.get('CHAOS_N', '8'))
-    per = max(2.0, min(6.0, dur / 10))
+    per = max(2.0, min(4.0, dur / 10))
     print('driver seed=%d per-type=%.1fs chaos N=%d python=%s' % (seed, per, N, sys.version.split()[0]), flush=True)
+    print('modes: chaos = forced detach (sections suspended); ctrl = same delays, NO detach (locks kept); base = no chaos', flush=True)
     for name in sorted(M):
         rc_c, out_c = run_child(name, seed, per, N)
+        rc_k, out_k = run_child(name, seed, per, N, nodetach=True)
         rc_b, out_b = run_child(name, seed, per, 0)
-        flag = 'CHAOS-ONLY' if (rc_c != 0 and rc_b == 0) else ('BOTH' if (rc_c != 0 and rc_b != 0) else 'clean')
-        print('RESULT %-16s chaos_rc=%s base_rc=%s %s' % (name, rc_c, rc_b, flag), flush=True)
+        bad = lambda r: r != 0
+        if bad(rc_c) and not bad(rc_k) and not bad(rc_b):
+            flag = 'HANG-ONLY(self-deadlock?)' if rc_c == 'timeout' else 'CHAOS-ONLY'
+        elif bad(rc_c): flag = 'ALSO-WITHOUT-DETACH'
+        else: flag = 'clean'
+        print('RESULT %-16s chaos_rc=%s ctrl_rc=%s base_rc=%s %s' % (name, rc_c, rc_k, rc_b, flag), flush=True)
         if rc_c != 0:
             print('  chaos sig: ' + sig(out_c), flush=True)
             if flag == 'CHAOS-ONLY' and os.path.exists('/usr/bin/gdb'):
