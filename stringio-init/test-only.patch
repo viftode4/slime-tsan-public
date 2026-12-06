@@ -1,0 +1,45 @@
+diff --git a/Lib/test/test_free_threading/test_stringio.py b/Lib/test/test_free_threading/test_stringio.py
+new file mode 100644
+index 0000000..3f1de5e
+--- /dev/null
++++ b/Lib/test/test_free_threading/test_stringio.py
+@@ -0,0 +1,39 @@
++import unittest
++from io import StringIO
++from test.support import threading_helper
++
++threading_helper.requires_working_threading(module=True)
++
++NUM_THREADS = 4
++LOOPS = 20000
++
++
++class TestStringIO(unittest.TestCase):
++    def test_reinit_while_reading_and_writing(self):
++        # gh-TBD: StringIO.__init__() must hold the object's critical
++        # section, otherwise it resizes the buffer and drops the decoder
++        # while readline()/write() run in other threads.
++        big = "x" * (1 << 20)
++        s = StringIO(big, newline=None)
++
++        def reader():
++            for _ in range(LOOPS):
++                s.seek(0)
++                s.readline()
++
++        def writer():
++            for _ in range(LOOPS):
++                s.write("a\r\nb")
++
++        def reinit():
++            for i in range(LOOPS):
++                s.__init__("" if i % 2 else big, newline=None)
++
++        from threading import Thread
++        threads = [Thread(target=f) for f in (reader, reader, writer, reinit)]
++        with threading_helper.start_threads(threads):
++            pass
++
++
++if __name__ == "__main__":
++    unittest.main()
