@@ -1,0 +1,72 @@
+name: cpython-ft
+# Build CPython (free-threaded) at a ref and run a repro script many times. Public repo (free Actions minutes). made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: {description: "cpython ref (branch, tag or sha)", default: "main"}
+      repro: {description: "script under this repo", default: "cpython-163204/repro.py"}
+      seeds: {description: "space-separated seeds", default: "501 502 503 504 505 506"}
+      duration: {description: "seconds per run", default: "20"}
+jobs:
+  ft:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        variant: [debug, release, tsan]
+    env:
+      REF: ${{ inputs.ref }}
+      REPRO: ${{ inputs.repro }}
+      SEEDS: ${{ inputs.seeds }}
+      DURATION: ${{ inputs.duration }}
+      VARIANT: ${{ matrix.variant }}
+      OSNAME: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang build-essential libssl-dev zlib1g-dev libffi-dev libbz2-dev liblzma-dev libsqlite3-dev libreadline-dev
+      - name: build
+        run: |
+          set -e
+          sudo sysctl vm.mmap_rnd_bits=28 || true
+          git clone -q https://github.com/python/cpython cpython
+          git -C cpython checkout -q "$REF"
+          echo "commit $(git -C cpython rev-parse HEAD)" | tee meta.txt
+          cd cpython
+          case "$VARIANT" in
+            debug) ./configure -q --disable-gil --with-pydebug ;;
+            release) ./configure -q --disable-gil ;;
+            tsan) CC=clang ./configure -q --disable-gil --with-thread-sanitizer --with-pydebug ;;
+          esac
+          make -j4 > ../build.log 2>&1 || { tail -n 40 ../build.log; exit 1; }
+          ./python -c "import sys,sysconfig;print(sys.version);print('gil', sys._is_gil_enabled(), sysconfig.get_config_var('Py_GIL_DISABLED'))" | tee -a ../meta.txt
+      - name: run
+        run: |
+          mkdir -p out
+          SUP="$PWD/cpython/Tools/tsan/suppressions_free_threading.txt"
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1"
+          if [ -f "$SUP" ]; then export TSAN_OPTIONS="$TSAN_OPTIONS:suppressions=$SUP"; fi
+          cp "$REPRO" /tmp/repro.py
+          cd /tmp
+          for s in $SEEDS; do
+            timeout 900 "$GITHUB_WORKSPACE/cpython/python" -I -B -X faulthandler /tmp/repro.py "$s" "$DURATION" > "$GITHUB_WORKSPACE/out/seed$s.log" 2>&1
+            echo "seed $s rc=$?" | tee -a "$GITHUB_WORKSPACE/out/summary.txt"
+          done || true
+        continue-on-error: true
+      - name: gilcheck
+        run: |
+          cd /tmp
+          s=$(echo $SEEDS | cut -d' ' -f1)
+          timeout 900 "$GITHUB_WORKSPACE/cpython/python" -I -B -X gil=1 /tmp/repro.py "$s" "$DURATION" > "$GITHUB_WORKSPACE/out/gil1-seed$s.log" 2>&1
+          echo "gil=1 seed $s rc=$?" | tee -a "$GITHUB_WORKSPACE/out/summary.txt"
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.os }}-${{ matrix.variant }}
+          path: |
+            out
+            meta.txt
+            build.log
