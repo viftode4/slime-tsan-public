@@ -1,0 +1,86 @@
+diff --git a/Lib/test/test_free_threading/test_stringio.py b/Lib/test/test_free_threading/test_stringio.py
+new file mode 100644
+index 0000000..3f1de5e
+--- /dev/null
++++ b/Lib/test/test_free_threading/test_stringio.py
+@@ -0,0 +1,39 @@
++import unittest
++from io import StringIO
++from test.support import threading_helper
++
++threading_helper.requires_working_threading(module=True)
++
++NUM_THREADS = 4
++LOOPS = 20000
++
++
++class TestStringIO(unittest.TestCase):
++    def test_reinit_while_reading_and_writing(self):
++        # gh-TBD: StringIO.__init__() must hold the object's critical
++        # section, otherwise it resizes the buffer and drops the decoder
++        # while readline()/write() run in other threads.
++        big = "x" * (1 << 20)
++        s = StringIO(big, newline=None)
++
++        def reader():
++            for _ in range(LOOPS):
++                s.seek(0)
++                s.readline()
++
++        def writer():
++            for _ in range(LOOPS):
++                s.write("a\r\nb")
++
++        def reinit():
++            for i in range(LOOPS):
++                s.__init__("" if i % 2 else big, newline=None)
++
++        from threading import Thread
++        threads = [Thread(target=f) for f in (reader, reader, writer, reinit)]
++        with threading_helper.start_threads(threads):
++            pass
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/Modules/_io/clinic/stringio.c.h b/Modules/_io/clinic/stringio.c.h
+index 0660b85..4eea235 100644
+--- a/Modules/_io/clinic/stringio.c.h
++++ b/Modules/_io/clinic/stringio.c.h
+@@ -360,7 +360,9 @@ _io_StringIO___init__(PyObject *self, PyObject *args, PyObject *kwargs)
+     }
+     newline_obj = fastargs[1];
+ skip_optional_pos:
++    Py_BEGIN_CRITICAL_SECTION(self);
+     return_value = _io_StringIO___init___impl((stringio *)self, value, newline_obj);
++    Py_END_CRITICAL_SECTION();
+ 
+ exit:
+     return return_value;
+@@ -546,4 +548,4 @@ _io_StringIO_newlines_get(PyObject *self, void *Py_UNUSED(context))
+ 
+ #define _IO_STRINGIO_NEWLINES_GETSETDEF {"newlines", (getter)_io_StringIO_newlines_get, (setter)NULL, NULL},
+ 
+-/*[clinic end generated code: output=0540255c876577ea input=a9049054013a1b77]*/
++/*[clinic end generated code: output=d7ef1f6aa15b39ab input=a9049054013a1b77]*/
+diff --git a/Modules/_io/stringio.c b/Modules/_io/stringio.c
+index a568720..83df0f2 100644
+--- a/Modules/_io/stringio.c
++++ b/Modules/_io/stringio.c
+@@ -728,6 +728,7 @@ stringio_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+ }
+ 
+ /*[clinic input]
++@critical_section
+ _io.StringIO.__init__
+     initial_value as value: object(c_default="NULL") = ''
+     newline as newline_obj: object(c_default="NULL") = '\n'
+@@ -741,7 +742,7 @@ argument is like the one of TextIOWrapper's constructor.
+ static int
+ _io_StringIO___init___impl(stringio *self, PyObject *value,
+                            PyObject *newline_obj)
+-/*[clinic end generated code: output=a421ea023b22ef4e input=cee2d9181b2577a3]*/
++/*[clinic end generated code: output=a421ea023b22ef4e input=c0801756fb3afd7c]*/
+ {
+     const char *newline = "\n";
+     Py_ssize_t value_len;
