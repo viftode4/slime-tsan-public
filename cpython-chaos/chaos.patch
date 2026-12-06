@@ -1,0 +1,114 @@
+diff -ruN a/Include/internal/pycore_critical_section.h b/Include/internal/pycore_critical_section.h
+--- a/Include/internal/pycore_critical_section.h	2026-12-06 14:13:11.928026825 +0000
++++ b/Include/internal/pycore_critical_section.h	2026-12-06 14:13:12.106024885 +0000
+@@ -95,6 +95,11 @@
+ PyAPI_FUNC(void)
+ _PyCriticalSection_SuspendAll(PyThreadState *tstate);
+ 
++// CHAOS (diagnostic): with PYTHON_CHAOS_DETACH=N, about 1 in N times a thread that already holds a
++// critical section detaches and re-attaches here, as a contended inner lock would make it.
++PyAPI_FUNC(void)
++_PyCriticalSection_ChaosDetach(PyThreadState *tstate);
++
+ #ifdef Py_GIL_DISABLED
+ 
+ static inline int
+@@ -106,6 +111,9 @@
+ static inline void
+ _PyCriticalSection_BeginMutex(PyThreadState *tstate, PyCriticalSection *c, PyMutex *m)
+ {
++    if (tstate->critical_section != 0) {
++        _PyCriticalSection_ChaosDetach(tstate);
++    }
+     if (PyMutex_LockFast(m)) {
+         c->_cs_mutex = m;
+         c->_cs_prev = tstate->critical_section;
+@@ -160,6 +168,10 @@
+         return;
+     }
+ 
++    if (tstate->critical_section != 0) {
++        _PyCriticalSection_ChaosDetach(tstate);
++    }
++
+     if ((uintptr_t)m2 < (uintptr_t)m1) {
+         // Sort the mutexes so that the lower address is locked first.
+         // The exact order does not matter, but we need to acquire the mutexes
+diff -ruN a/Python/brc.c b/Python/brc.c
+--- a/Python/brc.c	2026-12-06 14:13:11.952026563 +0000
++++ b/Python/brc.c	2026-12-06 14:13:12.111024830 +0000
+@@ -19,6 +19,7 @@
+ #include "Python.h"
+ #include "pycore_object.h"      // _Py_ExplicitMergeRefcount
+ #include "pycore_brc.h"         // struct _brc_thread_state
++#include "pycore_critical_section.h"
+ #include "pycore_ceval.h"       // _Py_set_eval_breaker_bit
+ #include "pycore_llist.h"       // struct llist_node
+ #include "pycore_pystate.h"     // _PyThreadStateImpl
+@@ -86,6 +87,7 @@
+     }
+ 
+     struct _brc_bucket *bucket = get_bucket(interp, ob_tid);
++    _PyCriticalSection_ChaosDetach(_PyThreadState_GET());   // CHAOS: contended bucket mutex detaches
+     PyMutex_Lock(&bucket->mutex);
+     _PyThreadStateImpl *tstate = find_thread_state(bucket, ob_tid);
+     if (tstate == NULL) {
+diff -ruN a/Python/critical_section.c b/Python/critical_section.c
+--- a/Python/critical_section.c	2026-12-06 14:13:11.952026563 +0000
++++ b/Python/critical_section.c	2026-12-06 14:13:24.362891298 +0000
+@@ -3,6 +3,7 @@
+ #include "pycore_critical_section.h"
+ #include "pycore_interp.h"
+ #include "pycore_lock.h"
++#include "pycore_pylifecycle.h"   // _Py_IsInterpreterFinalizing()
+ 
+ #ifdef Py_GIL_DISABLED
+ static_assert(_Alignof(PyCriticalSection) >= 4,
+@@ -105,6 +106,47 @@
+ 
+ // Release all locks held by critical sections. This is called by
+ // _PyThreadState_Detach.
++#ifdef Py_GIL_DISABLED
++#include <sched.h>
++#include <stdlib.h>
++#include <unistd.h>
++#endif
++
++void
++_PyCriticalSection_ChaosDetach(PyThreadState *tstate)
++{
++#ifdef Py_GIL_DISABLED
++    static int chaos_n = -1;
++    static _Py_thread_local uint32_t rng = 0;
++    if (chaos_n < 0) {
++        const char *e = getenv("PYTHON_CHAOS_DETACH");
++        int n = e ? atoi(e) : 0;
++        chaos_n = n > 0 ? n : 0;
++    }
++    if (chaos_n == 0 || !_PyCriticalSection_IsActive(tstate->critical_section)) {
++        return;
++    }
++    if (_Py_IsInterpreterFinalizing(tstate->interp)) {
++        return;
++    }
++    if (rng == 0) {
++        rng = (uint32_t)((uintptr_t)tstate >> 4) | 1u;
++    }
++    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
++    if ((rng % (uint32_t)chaos_n) != 0) {
++        return;
++    }
++    PyThreadState *saved = PyEval_SaveThread();   // detach: suspends every critical section of this thread
++    if ((rng >> 8) & 3) {
++        sched_yield();
++    }
++    else {
++        usleep((rng >> 12) % 200);
++    }
++    PyEval_RestoreThread(saved);                  // re-attach: resumes (re-locks) them
++#endif
++}
++
+ void
+ _PyCriticalSection_SuspendAll(PyThreadState *tstate)
+ {
