@@ -1,0 +1,40 @@
+--- a/Modules/_io/bytesio.c	2026-12-06 13:10:30.700346245 +0000
++++ b/Modules/_io/bytesio.c	2026-12-06 13:16:19.481533026 +0000
+@@ -266,13 +266,24 @@
+ 
+     assert(self->pos >= 0);
+     size_t endpos = (size_t)self->pos + len;
++    int dbg_branch = 0;
++    Py_ssize_t dbg_old = PyBytes_GET_SIZE(self->buf);
++    int dbg_sh = SHARED_BUF(self);
++    Py_ssize_t dbg_pos = self->pos, dbg_ss = self->string_size;
++    PyObject *dbg_buf0 = self->buf;
++    unsigned dbg_loc = dbg_buf0->ob_ref_local;
++    Py_ssize_t dbg_shr = dbg_buf0->ob_ref_shared;
++    int dbg_own = _Py_IsOwnedByCurrentThread(dbg_buf0);
++    int dbg_hash = HASHED_BUF(self);
+     if (endpos > (size_t)PyBytes_GET_SIZE(self->buf)) {
++        dbg_branch = 1;
+         if (resize_buffer_lock_held(self, endpos) < 0) {
+             len = -1;
+             goto done;
+         }
+     }
+     else if (SHARED_BUF(self)) {
++        dbg_branch = 2;
+         if (unshare_buffer_lock_held(self, Py_MAX(endpos, (size_t)self->string_size)) < 0) {
+             len = -1;
+             goto done;
+@@ -293,6 +304,12 @@
+                (self->pos - self->string_size) * sizeof(char));
+     }
+ 
++    if ((size_t)self->pos + (size_t)len > (size_t)PyBytes_GET_SIZE(self->buf)) {
++        fprintf(stderr, "BIOBUG branch=%d pos=%zd len=%zd endpos=%zu size_now=%zd size_before=%zd string_size_before=%zd pos_now=%zd ss_now=%zd shared_before=%d own=%d local=%u shr=%zd hash=%d replaced=%d buf_shared=%d empty=%d\n",
++                dbg_branch, dbg_pos, (Py_ssize_t)len, endpos, PyBytes_GET_SIZE(self->buf), dbg_old, dbg_ss, self->pos, self->string_size,
++                dbg_sh, dbg_own, dbg_loc, dbg_shr, dbg_hash, self->buf != dbg_buf0, self->buf_shared, self->buf == Py_GetConstant(Py_CONSTANT_EMPTY_BYTES));
++        abort();
++    }
+     /* Copy the data to the internal buffer, overwriting some of the existing
+        data if self->pos < self->string_size. */
+     memcpy(PyBytes_AS_STRING(self->buf) + self->pos, buf.buf, len);
