@@ -5,11 +5,11 @@
 #include <unistd.h>
 static ares_channel_t *ch;
 static void cb(void*a,int st,int t,struct ares_addrinfo*r){ if(r)ares_freeaddrinfo(r);}
-static void rcb(void*a,ares_status_t st,size_t t,const ares_dns_record_t*d){}
+static void rcb(void*a,int st,int t,unsigned char*b,int l){}
 static void *w(void*a){ long id=(long)a; struct ares_addrinfo_hints h; memset(&h,0,sizeof h); h.ai_family=AF_UNSPEC;
  for(int i=0;i<3000;i++){ char n[64]; snprintf(n,64,"host%ld-%d.invalid",id,i%7);
   ares_getaddrinfo(ch,n,NULL,&h,cb,NULL);
-  if(i%11==0) ares_send_dnsrec(ch,NULL,ARES_FLAG_RD,rcb,NULL,NULL);
+  if(i%11==0) ares_search(ch,n,1,1,rcb,NULL);
   if(i%97==0) ares_cancel(ch);
   if(i%400==0) ares_set_servers_csv(ch,(i&1)?"127.0.0.1:9,127.0.0.2:9":"127.0.0.3:9");
  } return 0;}
