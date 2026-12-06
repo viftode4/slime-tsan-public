@@ -1,0 +1,77 @@
+diff -ruN a/Modules/_io/bytesio.c b/Modules/_io/bytesio.c
+--- a/Modules/_io/bytesio.c
++++ b/Modules/_io/bytesio.c
+@@ -178,6 +178,7 @@
+     memcpy(PyBytes_AS_STRING(new_buf), PyBytes_AS_STRING(self->buf),
+            self->string_size);
+     Py_SETREF(self->buf, new_buf);
++    dbg_force_detach();
+     clear_shared_buf(self);
+     return 0;
+ }
+@@ -266,6 +267,9 @@
+ 
+     assert(self->pos >= 0);
+     size_t endpos = (size_t)self->pos + len;
++    Py_ssize_t dbg_s0 = _dbg_cs_suspends();
++    Py_ssize_t dbg_pos0 = self->pos, dbg_ss0 = self->string_size;
++    Py_ssize_t dbg_sz0 = PyBytes_GET_SIZE(self->buf);
+     if (endpos > (size_t)PyBytes_GET_SIZE(self->buf)) {
+         if (resize_buffer_lock_held(self, endpos) < 0) {
+             len = -1;
+@@ -293,6 +297,17 @@
+                (self->pos - self->string_size) * sizeof(char));
+     }
+ 
++    {
++        Py_ssize_t dbg_ds = _dbg_cs_suspends() - dbg_s0;
++        if (self->pos != dbg_pos0 || self->string_size != dbg_ss0) {
++            fprintf(stderr, "LOCKLOSS suspensions_on_this_thread_during_write=%zd pos0=%zd pos_now=%zd ss0=%zd ss_now=%zd size_at_snapshot=%zd size_now=%zd len=%zd endpos=%zu\n",
++                    dbg_ds, dbg_pos0, self->pos, dbg_ss0, self->string_size, dbg_sz0, PyBytes_GET_SIZE(self->buf), (Py_ssize_t)len, endpos);
++            abort();
++        }
++        if (dbg_ds > 0 && dbg_benign++ < 5) {
++            fprintf(stderr, "SUSP-BENIGN suspensions=%zd (section dropped, nobody moved pos)\n", dbg_ds);
++        }
++    }
+     /* Copy the data to the internal buffer, overwriting some of the existing
+        data if self->pos < self->string_size. */
+     memcpy(PyBytes_AS_STRING(self->buf) + self->pos, buf.buf, len);
+@@ -1207,6 +1222,13 @@
+ 
+ #define clinic_state() (find_io_state_by_def(Py_TYPE(self)))
+ #include "clinic/bytesio.c.h"
++
++#include <unistd.h>
++#include <stdio.h>
++#include <stdlib.h>
++extern Py_ssize_t _dbg_cs_suspends(void);
++static void dbg_force_detach(void) { Py_BEGIN_ALLOW_THREADS usleep(300); Py_END_ALLOW_THREADS }
++static Py_ssize_t dbg_benign = 0;
+ #undef clinic_state
+ 
+ static PyGetSetDef bytesio_getsetlist[] = {
+diff -ruN a/Python/critical_section.c b/Python/critical_section.c
+--- a/Python/critical_section.c
++++ b/Python/critical_section.c
+@@ -103,6 +103,12 @@
+ }
+ 
+ 
++#ifdef Py_GIL_DISABLED
++static _Py_thread_local Py_ssize_t _dbg_cs_suspends_tls = 0;
++Py_ssize_t _dbg_cs_suspends(void) { return _dbg_cs_suspends_tls; }
++#endif
++
++
+ // Release all locks held by critical sections. This is called by
+ // _PyThreadState_Detach.
+ void
+@@ -114,6 +120,7 @@
+         PyCriticalSection *c = untag_critical_section(*tagptr);
+ 
+         if (c->_cs_mutex) {
++            _dbg_cs_suspends_tls++;
+             PyMutex_Unlock(c->_cs_mutex);
+             if ((*tagptr & _Py_CRITICAL_SECTION_TWO_MUTEXES)) {
+                 PyCriticalSection2 *c2 = (PyCriticalSection2 *)c;

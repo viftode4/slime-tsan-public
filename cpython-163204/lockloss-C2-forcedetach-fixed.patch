@@ -1,0 +1,222 @@
+diff -ruN a/Modules/_io/bytesio.c b/Modules/_io/bytesio.c
+--- a/Modules/_io/bytesio.c
++++ b/Modules/_io/bytesio.c
+@@ -162,9 +162,17 @@
+ 
+ /* Internal routine for detaching the shared buffer of BytesIO objects.
+    The caller should ensure that the 'size' argument is non-negative and
+-   not lesser than self->string_size.  Returns 0 on success, -1 otherwise. */
++   not lesser than self->string_size.  Returns 0 on success, -1 otherwise.
++
++   On success the reference to the previous buffer is stored in *old_buf (it
++   is not released here) and the caller must release it with Py_XDECREF()
++   once it has finished using 'self'.  Releasing the last reference held by
++   this thread to an object owned by another thread can block, and a thread
++   that blocks detaches from the interpreter and so releases the critical
++   section of 'self': any other thread may then change self->buf, self->pos
++   and self->string_size before the call returns. */
+ static int
+-unshare_buffer_lock_held(bytesio *self, size_t size)
++unshare_buffer_lock_held(bytesio *self, size_t size, PyObject **old_buf)
+ {
+     _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(self);
+ 
+@@ -177,16 +185,19 @@
+         return -1;
+     memcpy(PyBytes_AS_STRING(new_buf), PyBytes_AS_STRING(self->buf),
+            self->string_size);
+-    Py_SETREF(self->buf, new_buf);
++    *old_buf = self->buf;
++    self->buf = new_buf;
+     clear_shared_buf(self);
+     return 0;
+ }
+ 
+ /* Internal routine for changing the size of the buffer of BytesIO objects.
+    The caller should ensure that the 'size' argument is non-negative.  Returns
+-   0 on success, -1 otherwise. */
++   0 on success, -1 otherwise.  *old_buf is set to the previous buffer if it
++   was replaced, see unshare_buffer_lock_held(); the caller must initialize
++   it to NULL and release it with Py_XDECREF(). */
+ static int
+-resize_buffer_lock_held(bytesio *self, size_t size)
++resize_buffer_lock_held(bytesio *self, size_t size, PyObject **old_buf)
+ {
+     _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(self);
+ 
+@@ -223,7 +234,7 @@
+     }
+ 
+     if (SHARED_BUF(self)) {
+-        if (unshare_buffer_lock_held(self, alloc) < 0)
++        if (unshare_buffer_lock_held(self, alloc, old_buf) < 0)
+             return -1;
+     }
+     else {
+@@ -250,6 +261,9 @@
+ 
+     Py_buffer buf;
+     Py_ssize_t len;
++    /* The replaced buffer, released at the end: that can block, see
++       unshare_buffer_lock_held(). */
++    PyObject *old_buf = NULL;
+     if (PyObject_GetBuffer(b, &buf, PyBUF_CONTIG_RO) < 0) {
+         return -1;
+     }
+@@ -266,14 +280,18 @@
+ 
+     assert(self->pos >= 0);
+     size_t endpos = (size_t)self->pos + len;
++    Py_ssize_t dbg_s0 = _dbg_cs_suspends();
++    Py_ssize_t dbg_pos0 = self->pos, dbg_ss0 = self->string_size;
++    Py_ssize_t dbg_sz0 = PyBytes_GET_SIZE(self->buf);
+     if (endpos > (size_t)PyBytes_GET_SIZE(self->buf)) {
+-        if (resize_buffer_lock_held(self, endpos) < 0) {
++        if (resize_buffer_lock_held(self, endpos, &old_buf) < 0) {
+             len = -1;
+             goto done;
+         }
+     }
+     else if (SHARED_BUF(self)) {
+-        if (unshare_buffer_lock_held(self, Py_MAX(endpos, (size_t)self->string_size)) < 0) {
++        if (unshare_buffer_lock_held(self, Py_MAX(endpos, (size_t)self->string_size),
++                                     &old_buf) < 0) {
+             len = -1;
+             goto done;
+         }
+@@ -293,6 +311,17 @@
+                (self->pos - self->string_size) * sizeof(char));
+     }
+ 
++    {
++        Py_ssize_t dbg_ds = _dbg_cs_suspends() - dbg_s0;
++        if (self->pos != dbg_pos0 || self->string_size != dbg_ss0) {
++            fprintf(stderr, "LOCKLOSS suspensions_on_this_thread_during_write=%zd pos0=%zd pos_now=%zd ss0=%zd ss_now=%zd size_at_snapshot=%zd size_now=%zd len=%zd endpos=%zu\n",
++                    dbg_ds, dbg_pos0, self->pos, dbg_ss0, self->string_size, dbg_sz0, PyBytes_GET_SIZE(self->buf), (Py_ssize_t)len, endpos);
++            abort();
++        }
++        if (dbg_ds > 0 && dbg_benign++ < 5) {
++            fprintf(stderr, "SUSP-BENIGN suspensions=%zd (section dropped, nobody moved pos)\n", dbg_ds);
++        }
++    }
+     /* Copy the data to the internal buffer, overwriting some of the existing
+        data if self->pos < self->string_size. */
+     memcpy(PyBytes_AS_STRING(self->buf) + self->pos, buf.buf, len);
+@@ -305,6 +334,7 @@
+ 
+   done:
+     PyBuffer_Release(&buf);
++    dbg_force_detach(); Py_XDECREF(old_buf);
+     return len;
+ }
+ 
+@@ -429,9 +459,10 @@
+         return PyBytes_FromStringAndSize(PyBytes_AS_STRING(self->buf),
+                                          self->string_size);
+ 
++    PyObject *old_buf = NULL;
+     if (self->string_size != PyBytes_GET_SIZE(self->buf)) {
+         if (SHARED_BUF(self)) {
+-            if (unshare_buffer_lock_held(self, self->string_size) < 0)
++            if (unshare_buffer_lock_held(self, self->string_size, &old_buf) < 0)
+                 return NULL;
+         }
+         else {
+@@ -440,7 +471,9 @@
+         }
+     }
+     set_shared_buf(self);
+-    return Py_NewRef(self->buf);
++    PyObject *res = Py_NewRef(self->buf);
++    dbg_force_detach(); Py_XDECREF(old_buf);
++    return res;
+ }
+ 
+ /*[clinic input]
+@@ -770,11 +803,13 @@
+ 
+     if (new_size < self->string_size) {
+         Py_ssize_t old_string_size = self->string_size;
++        PyObject *old_buf = NULL;
+         self->string_size = new_size;
+-        if (resize_buffer_lock_held(self, new_size) < 0) {
++        if (resize_buffer_lock_held(self, new_size, &old_buf) < 0) {
+             self->string_size = old_string_size;
+             return NULL;
+         }
++        dbg_force_detach(); Py_XDECREF(old_buf);
+     }
+ 
+     return PyLong_FromSsize_t(new_size);
+@@ -1144,9 +1179,13 @@
+ 
+     if (initvalue && initvalue != Py_None) {
+         if (PyBytes_CheckExact(initvalue)) {
+-            Py_XSETREF(self->buf, Py_NewRef(initvalue));
++            PyObject *old_buf = self->buf;
++            self->buf = Py_NewRef(initvalue);
+             clear_shared_buf(self);
+             self->string_size = PyBytes_GET_SIZE(initvalue);
++            /* Last, as releasing the old buffer can block, see
++               unshare_buffer_lock_held(). */
++            dbg_force_detach(); Py_XDECREF(old_buf);
+         }
+         else {
+             PyObject *res;
+@@ -1207,6 +1246,13 @@
+ 
+ #define clinic_state() (find_io_state_by_def(Py_TYPE(self)))
+ #include "clinic/bytesio.c.h"
++
++#include <unistd.h>
++#include <stdio.h>
++#include <stdlib.h>
++extern Py_ssize_t _dbg_cs_suspends(void);
++static void dbg_force_detach(void) { Py_BEGIN_ALLOW_THREADS usleep(300); Py_END_ALLOW_THREADS }
++static Py_ssize_t dbg_benign = 0;
+ #undef clinic_state
+ 
+ static PyGetSetDef bytesio_getsetlist[] = {
+@@ -1280,8 +1326,9 @@
+     if (check_closed(b)) {
+         return -1;
+     }
++    PyObject *old_buf = NULL;
+     if (FT_ATOMIC_LOAD_SSIZE_RELAXED(b->exports) == 0 && SHARED_BUF(b)) {
+-        if (unshare_buffer_lock_held(b, b->string_size) < 0)
++        if (unshare_buffer_lock_held(b, b->string_size, &old_buf) < 0)
+             return -1;
+     }
+ 
+@@ -1293,6 +1340,7 @@
+        while the buffer is exported. */
+     view->internal = Py_NewRef(b->buf);
+     FT_ATOMIC_ADD_SSIZE(b->exports, 1);
++    dbg_force_detach(); Py_XDECREF(old_buf);
+     return 0;
+ }
+ 
+diff -ruN a/Python/critical_section.c b/Python/critical_section.c
+--- a/Python/critical_section.c
++++ b/Python/critical_section.c
+@@ -103,6 +103,12 @@
+ }
+ 
+ 
++#ifdef Py_GIL_DISABLED
++static _Py_thread_local Py_ssize_t _dbg_cs_suspends_tls = 0;
++Py_ssize_t _dbg_cs_suspends(void) { return _dbg_cs_suspends_tls; }
++#endif
++
++
+ // Release all locks held by critical sections. This is called by
+ // _PyThreadState_Detach.
+ void
+@@ -114,6 +120,7 @@
+         PyCriticalSection *c = untag_critical_section(*tagptr);
+ 
+         if (c->_cs_mutex) {
++            _dbg_cs_suspends_tls++;
+             PyMutex_Unlock(c->_cs_mutex);
+             if ((*tagptr & _Py_CRITICAL_SECTION_TWO_MUTEXES)) {
+                 PyCriticalSection2 *c2 = (PyCriticalSection2 *)c;
