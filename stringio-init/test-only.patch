@@ -1,42 +1,50 @@
 diff --git a/Lib/test/test_free_threading/test_stringio.py b/Lib/test/test_free_threading/test_stringio.py
 new file mode 100644
-index 0000000..3f1de5e
+index 0000000..1111111
 --- /dev/null
 +++ b/Lib/test/test_free_threading/test_stringio.py
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,47 @@
++import random
++import time
 +import unittest
 +from io import StringIO
++from threading import Thread
++
 +from test.support import threading_helper
 +
 +threading_helper.requires_working_threading(module=True)
 +
-+NUM_THREADS = 4
-+LOOPS = 20000
++DURATION = 3.0
++NEWLINES = (None, "", "\n", "\r\n")
 +
 +
 +class TestStringIO(unittest.TestCase):
 +    def test_reinit_while_reading_and_writing(self):
-+        # gh-TBD: StringIO.__init__() must hold the object's critical
-+        # section, otherwise it resizes the buffer and drops the decoder
-+        # while readline()/write() run in other threads.
-+        big = "x" * (1 << 20)
-+        s = StringIO(big, newline=None)
++        # StringIO.__init__() must hold the object's critical section,
++        # otherwise it resizes the buffer and drops the decoder while
++        # readline()/write() run in other threads.
++        big = "x" * (4 << 20)
++        s = StringIO(big)
++        deadline = time.monotonic() + DURATION
 +
 +        def reader():
-+            for _ in range(LOOPS):
++            while time.monotonic() < deadline:
 +                s.seek(0)
 +                s.readline()
 +
 +        def writer():
-+            for _ in range(LOOPS):
++            while time.monotonic() < deadline:
 +                s.write("a\r\nb")
++                s.write("c\n")
 +
-+        def reinit():
-+            for i in range(LOOPS):
-+                s.__init__("" if i % 2 else big, newline=None)
++        def reinit(seed):
++            rng = random.Random(seed)
++            while time.monotonic() < deadline:
++                s.__init__(rng.choice(("", big)), newline=rng.choice(NEWLINES))
 +
-+        from threading import Thread
-+        threads = [Thread(target=f) for f in (reader, reader, writer, reinit)]
++        threads = [Thread(target=reader) for _ in range(2)]
++        threads.append(Thread(target=writer))
++        threads.extend(Thread(target=reinit, args=(i,)) for i in range(2))
 +        with threading_helper.start_threads(threads):
 +            pass
 +
