@@ -17,11 +17,20 @@ jobs:
           set +e
           F="-fsanitize=thread -g -O1 -fno-omit-frame-pointer"
           export CC=clang
-          git clone -q --depth 1 https://github.com/libevent/libevent s
-          cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON -DEVENT__LIBRARY_TYPE=STATIC >/dev/null
-          cmake --build b >/dev/null
+          case "${{ inputs.lib }}" in
+            libevent)
+              git clone -q --depth 1 https://github.com/libevent/libevent s
+              cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON -DEVENT__LIBRARY_TYPE=STATIC >/dev/null
+              cmake --build b >/dev/null
+              LIBS="b/lib/libevent.a b/lib/libevent_pthreads.a"; INC="-Is/include -Ib/include" ;;
+            cares)
+              git clone -q --depth 1 https://github.com/c-ares/c-ares s
+              cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCARES_STATIC=ON -DCARES_SHARED=OFF -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF >/dev/null
+              cmake --build b >/dev/null
+              LIBS="$(find b -name libcares.a)"; INC="-Is/include -Ib $(for d in $(find b -name ares_build.h -printf '%h\n'); do echo -I$d; done)" ;;
+          esac
           echo "commit $(git -C s rev-parse HEAD)" | tee out.txt
-          clang $F contract/${{ inputs.lib }}.c -Is/include -Ib/include b/lib/libevent.a b/lib/libevent_pthreads.a -lpthread -o h || exit 1
+          clang $F contract/${{ inputs.lib }}.c $INC $LIBS -lpthread -o h || exit 1
           for i in $(seq 1 ${{ inputs.runs }}); do timeout 120 ./h > r$i.log 2>&1; echo "run $i exit=$?" | tee -a out.txt; done
           grep -h -A12 "WARNING: ThreadSanitizer" r*.log | head -150 >> out.txt
           grep -h SUMMARY r*.log | sort | uniq -c | tee -a out.txt
