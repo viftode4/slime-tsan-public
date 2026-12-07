@@ -1,0 +1,53 @@
+name: decoders
+# Threaded decode of generated streams under TSan. made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: {default: "strukturag/libde265"}
+      runs: {default: "6"}
+jobs:
+  h:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build ffmpeg; sudo sysctl vm.mmap_rnd_bits=28 || true
+      - name: build
+        run: |
+          set +e
+          git clone -q --depth 1 https://github.com/${{ inputs.repo }} s
+          echo "commit $(git -C s rev-parse HEAD)" | tee out.txt
+          F="-fsanitize=thread -g -O1 -fno-omit-frame-pointer"
+          export CC=clang CXX=clang++
+          cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DENABLE_SDL=OFF -DENABLE_ENCODER=OFF 2>&1 | tail -3
+          cmake --build b 2>&1 | tail -3
+          find b -name 'dec265*' -type f | tee -a out.txt
+      - name: streams
+        run: |
+          set +e
+          mkdir -p st
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=832x480:rate=24 -frames:v 12 -c:v libx265 -x265-params "log-level=error" st/a_wpp.hevc
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=832x480:rate=24 -frames:v 12 -c:v libx265 -x265-params "log-level=error:slices=4" st/b_slices.hevc
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=832x480:rate=24 -frames:v 12 -c:v libx265 -x265-params "log-level=error:wpp=0" st/c_nowpp.hevc
+          ffmpeg -loglevel error -f lavfi -i mandelbrot=size=832x480:rate=24 -frames:v 12 -c:v libx265 -x265-params "log-level=error:ref=2:bframes=4:b-adapt=2:sao=1:deblock=1" st/d_bframes.hevc
+          ls -l st | tee -a out.txt
+      - name: run
+        run: |
+          set +e
+          D=$(find b -name dec265 -type f | head -1)
+          echo "dec265=$D"; $D -h 2>&1 | head -30 | tee -a out.txt
+          export TSAN_OPTIONS="halt_on_error=0 second_deadlock_stack=1"
+          for s in st/*.hevc; do
+            n=$(basename $s .hevc)
+            for t in 1 4 8; do
+              for i in $(seq 1 ${{ inputs.runs }}); do
+                timeout 120 $D -t $t -0 $s > r_${n}_t${t}_$i.log 2>&1; echo "$n t=$t run=$i exit=$?" | tee -a out.txt
+              done
+            done
+          done
+          for t in 1 4 8; do echo "== t=$t reports with a frame in libde265:"; for f in r_*_t${t}_*.log; do grep -c "WARNING: ThreadSanitizer" $f; done | paste -sd+ | bc | tee -a out.txt; done
+          grep -h "SUMMARY: ThreadSanitizer" r_*.log | sed 's/^SUMMARY: //' | sort | uniq -c | sort -rn | head -40 | tee -a out.txt
+          grep -l "WARNING: ThreadSanitizer" r_*.log | head -40 > withreports.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: out, path: "out.txt\nr_*.log\nwithreports.txt\nst/*.hevc"}
