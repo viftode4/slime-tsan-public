@@ -1,0 +1,112 @@
+diff --git a/libde265/image.cc b/libde265/image.cc
+index fbcd77a..f8d1384 100644
+--- a/libde265/image.cc
++++ b/libde265/image.cc
+@@ -800,13 +800,15 @@ bool de265_image::available_zscan(int xCurr,int yCurr, int xN,int yN) const
+   int xNCtb = xN >> sps->Log2CtbSizeY;
+   int yNCtb = yN >> sps->Log2CtbSizeY;
+ 
+-  if (get_SliceAddrRS(xCurrCtb,yCurrCtb) !=
+-      get_SliceAddrRS(xNCtb,   yNCtb)) {
++  // Test the tile first: a neighbour in another tile may be decoded by another thread at the
++  // same time, and that thread writes the SliceAddrRS entry of its CTB.
++  if (pps->scan->TileIdRS[xCurrCtb + yCurrCtb*sps->PicWidthInCtbsY] !=
++      pps->scan->TileIdRS[xNCtb    + yNCtb   *sps->PicWidthInCtbsY]) {
+     return false;
+   }
+ 
+-  if (pps->scan->TileIdRS[xCurrCtb + yCurrCtb*sps->PicWidthInCtbsY] !=
+-      pps->scan->TileIdRS[xNCtb    + yNCtb   *sps->PicWidthInCtbsY]) {
++  if (get_SliceAddrRS(xCurrCtb,yCurrCtb) !=
++      get_SliceAddrRS(xNCtb,   yNCtb)) {
+     return false;
+   }
+ 
+diff --git a/libde265/intrapred.h b/libde265/intrapred.h
+index de0373a..6cd3f14 100644
+--- a/libde265/intrapred.h
++++ b/libde265/intrapred.h
+@@ -483,11 +483,19 @@ void intra_border_computer<pixel_t>::preproc()
+   int xRightCtb = (xBLuma+nT*SubWidth) >> log2CtbSize;
+   int yTopCtb   = (yBLuma-1) >> log2CtbSize;
+ 
++  uint32_t currCTBTileID = pps->scan->TileIdRS[xCurrCtb+yCurrCtb*picWidthInCtbs];
++  uint32_t leftCTBTileID = availableLeft ? pps->scan->TileIdRS[xLeftCtb+yCurrCtb*picWidthInCtbs] : UINT32_MAX;
++  uint32_t topCTBTileID  = availableTop ? pps->scan->TileIdRS[xCurrCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
++  uint32_t topleftCTBTileID = availableTopLeft ? pps->scan->TileIdRS[xLeftCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
++  uint32_t toprightCTBTileID= availableTopRight? pps->scan->TileIdRS[xRightCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
++
++  // A neighbour CTB in another tile is never available. Do not read its SliceAddrRS in that case:
++  // another thread may be decoding that tile right now and writes the entry when it starts the CTB.
+   int currCTBSlice = img->get_SliceAddrRS(xCurrCtb,yCurrCtb);
+-  int leftCTBSlice = availableLeft ? img->get_SliceAddrRS(xLeftCtb, yCurrCtb) : -1;
+-  int topCTBSlice  = availableTop ? img->get_SliceAddrRS(xCurrCtb, yTopCtb) : -1;
+-  int toprightCTBSlice = availableTopRight ? img->get_SliceAddrRS(xRightCtb, yTopCtb) : -1;
+-  int topleftCTBSlice  = availableTopLeft  ? img->get_SliceAddrRS(xLeftCtb, yTopCtb) : -1;
++  int leftCTBSlice = (availableLeft && leftCTBTileID==currCTBTileID) ? img->get_SliceAddrRS(xLeftCtb, yCurrCtb) : -1;
++  int topCTBSlice  = (availableTop && topCTBTileID==currCTBTileID) ? img->get_SliceAddrRS(xCurrCtb, yTopCtb) : -1;
++  int toprightCTBSlice = (availableTopRight && toprightCTBTileID==currCTBTileID) ? img->get_SliceAddrRS(xRightCtb, yTopCtb) : -1;
++  int topleftCTBSlice  = (availableTopLeft && topleftCTBTileID==currCTBTileID) ? img->get_SliceAddrRS(xLeftCtb, yTopCtb) : -1;
+ 
+   /*
+   printf("size: %d\n",pps->scan->TileIdRS.size());
+@@ -496,11 +504,6 @@ void intra_border_computer<pixel_t>::preproc()
+          availableLeft ? xLeftCtb+yCurrCtb*picWidthInCtbs : 9999,
+          availableTop  ? xCurrCtb+yTopCtb*picWidthInCtbs  : 9999);
+   */
+-  uint32_t currCTBTileID = pps->scan->TileIdRS[xCurrCtb+yCurrCtb*picWidthInCtbs];
+-  uint32_t leftCTBTileID = availableLeft ? pps->scan->TileIdRS[xLeftCtb+yCurrCtb*picWidthInCtbs] : UINT32_MAX;
+-  uint32_t topCTBTileID  = availableTop ? pps->scan->TileIdRS[xCurrCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
+-  uint32_t topleftCTBTileID = availableTopLeft ? pps->scan->TileIdRS[xLeftCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
+-  uint32_t toprightCTBTileID= availableTopRight? pps->scan->TileIdRS[xRightCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
+ 
+   if (leftCTBSlice != currCTBSlice  || leftCTBTileID != currCTBTileID ) availableLeft    = false;
+   if (topCTBSlice  != currCTBSlice  || topCTBTileID  != currCTBTileID ) availableTop     = false;
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index e65bdbc..4f76c92 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -2924,18 +2924,20 @@ int check_CTB_available(const de265_image* img,
+ 
+   // TODO: check if this is correct (6.4.1)
+ 
+-  if (img->get_SliceAddrRS_atCtbRS(current_ctbAddrRS) !=
+-      img->get_SliceAddrRS_atCtbRS(neighbor_ctbAddrRS)) {
+-    return 0;
+-  }
+-
+   // check if both CTBs are in the same tile.
++  // This must come first: another tile may be decoded by another thread at the same time,
++  // and its SliceAddrRS entry is written by that thread when it starts the CTB.
+ 
+   if (img->get_pps().scan->TileIdRS[current_ctbAddrRS] !=
+       img->get_pps().scan->TileIdRS[neighbor_ctbAddrRS]) {
+     return 0;
+   }
+ 
++  if (img->get_SliceAddrRS_atCtbRS(current_ctbAddrRS) !=
++      img->get_SliceAddrRS_atCtbRS(neighbor_ctbAddrRS)) {
++    return 0;
++  }
++
+   return 1;
+ }
+ 
+diff --git a/libde265/transform.cc b/libde265/transform.cc
+index da445ce..d35f652 100644
+--- a/libde265/transform.cc
++++ b/libde265/transform.cc
+@@ -412,8 +412,11 @@ void scale_coefficients_internal(thread_context* tctx,
+   // can optimize away a lot of code for 8-bit pixels.
+   const int bit_depth = ((sizeof(pixel_t)==1) ? 8 : sps.get_bit_depth(cIdx));
+ 
+-  //assert(intra == (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA));
+-  int cuPredModeIntra = (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA);
++  // Do not look the prediction mode up again with (xT,yT): for Cb/Cr those are chroma-plane
++  // coordinates but get_pred_mode() takes luma coordinates, so 4:2:0/4:2:2 chroma blocks read the
++  // cell at half their position, which can lie in another tile that is decoded concurrently.
++  // The caller already passes the mode of the CU.
++  int cuPredModeIntra = intra;
+ 
+   bool rotateCoeffs = (sps.range_extension.transform_skip_rotation_enabled_flag &&
+                        nT == 4 &&
