@@ -1,0 +1,85 @@
+name: ftlibs
+# Free-threaded CPython (TSan) + third-party C extensions built with -fsanitize=thread, hammered through their pure API from 8 threads. made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: {description: "cpython ref", default: "3.14"}
+      libs: {description: "JSON list of {lib, pip, nobin}", default: '[{"lib":"markupsafe","pip":"markupsafe","nobin":"markupsafe"},{"lib":"msgpack","pip":"msgpack","nobin":"msgpack"},{"lib":"xxhash","pip":"xxhash","nobin":"xxhash"},{"lib":"yaml","pip":"pyyaml","nobin":"pyyaml"},{"lib":"multidict","pip":"multidict","nobin":"multidict"},{"lib":"yarl","pip":"yarl","nobin":"yarl,multidict,propcache"},{"lib":"propcache","pip":"propcache","nobin":"propcache"},{"lib":"frozenlist","pip":"frozenlist","nobin":"frozenlist"},{"lib":"wrapt","pip":"wrapt","nobin":"wrapt"},{"lib":"lz4","pip":"lz4","nobin":"lz4"},{"lib":"msgspec","pip":"msgspec","nobin":"msgspec"},{"lib":"pillow","pip":"pillow","nobin":"pillow"},{"lib":"psutil","pip":"psutil","nobin":"psutil"},{"lib":"murmurhash","pip":"murmurhash","nobin":"murmurhash"},{"lib":"httptools","pip":"httptools","nobin":"httptools"},{"lib":"tornado","pip":"tornado","nobin":"tornado"},{"lib":"pycryptodome","pip":"pycryptodome","nobin":"pycryptodome"}]'}
+      coldruns: {description: "cold launches per lib", default: "10"}
+      tag: {description: "artifact label", default: "a"}
+jobs:
+  pybuild:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: build
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang llvm build-essential libssl-dev zlib1g-dev libffi-dev libbz2-dev liblzma-dev libsqlite3-dev
+          sudo sysctl vm.mmap_rnd_bits=28 || true
+          git clone -q --depth 1 --branch "${{ inputs.ref }}" https://github.com/python/cpython cpython
+          cd cpython
+          echo "commit $(git rev-parse HEAD)" | tee ../meta.txt
+          sudo mkdir -p /opt/pytsan && sudo chown $USER /opt/pytsan
+          CC=clang ./configure -q --prefix=/opt/pytsan --disable-gil --with-thread-sanitizer
+          make -j4 > ../build.log 2>&1 || { tail -n 40 ../build.log; exit 1; }
+          make install > ../install.log 2>&1
+          cp Tools/tsan/suppressions_free_threading.txt /opt/pytsan/supp.txt || true
+          ls /opt/pytsan/bin
+          tar czf ../pytsan.tgz -C / opt/pytsan
+      - uses: actions/upload-artifact@v4
+        with: {name: pytsan, path: pytsan.tgz, retention-days: 2}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: pybuild-logs, path: "meta.txt\nbuild.log\ninstall.log"}
+  lib:
+    needs: pybuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(inputs.libs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: pytsan}
+      - name: setup
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang llvm build-essential libyaml-dev libjpeg-dev zlib1g-dev libfreetype-dev libtiff-dev libwebp-dev liblcms2-dev libffi-dev libssl-dev libbz2-dev liblzma-dev libsqlite3-dev
+          sudo sysctl vm.mmap_rnd_bits=28 || true
+          sudo tar xzf pytsan.tgz -C /
+          ls /opt/pytsan/bin
+          PY=$(ls /opt/pytsan/bin/python3.*t | grep -v config | head -1); echo "PY=$PY" >> $GITHUB_ENV
+          SYM=$(ls /usr/bin/llvm-symbolizer* | head -1); echo "SYM=$SYM" >> $GITHUB_ENV
+      - name: install lib with TSan flags
+        run: |
+          set -x
+          export TSAN_OPTIONS="report_bugs=0"
+          $PY -m venv /tmp/v
+          export CC=clang CXX=clang++ CFLAGS="-fsanitize=thread -g -O1 -fno-omit-frame-pointer" CXXFLAGS="-fsanitize=thread -g -O1 -fno-omit-frame-pointer" LDFLAGS="-fsanitize=thread"
+          /tmp/v/bin/python -m pip install -q --no-binary "${{ matrix.item.nobin }}" "${{ matrix.item.pip }}" 2>&1 | tail -n 40
+          /tmp/v/bin/python -m pip list 2>&1 | tee pip-list.txt
+          find /tmp/v/lib -name '*.so' | grep -i -E "${{ matrix.item.lib }}|${{ matrix.item.pip }}" | head -20 | tee so-list.txt
+      - name: run
+        run: |
+          mkdir -p out
+          cp pip-list.txt so-list.txt out/ || true
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=0:report_signal_unsafe=0:history_size=4:suppressions=/opt/pytsan/supp.txt:external_symbolizer_path=$SYM"
+          L=${{ matrix.item.lib }}
+          for i in $(seq 1 ${{ inputs.coldruns }}); do
+            timeout 300 /tmp/v/bin/python -I -X gil=0 ftlibs/run.py $L 3 8 > out/$L-cold$i.log 2>&1 || echo "cold$i rc=$?" >> out/rc.txt
+          done
+          timeout 900 /tmp/v/bin/python -I -X gil=0 ftlibs/run.py $L 20 8 > out/$L-steady.log 2>&1 || echo "steady rc=$?" >> out/rc.txt
+          timeout 600 /tmp/v/bin/python -I -X gil=1 ftlibs/run.py $L 10 8 > out/$L-gil1.log 2>&1 || echo "gil1 rc=$?" >> out/rc.txt
+          python3 ftlibs/summ.py out/$L-cold*.log out/$L-steady.log > out/$L-summary.txt || true
+          python3 ftlibs/summ.py out/$L-gil1.log > out/$L-gil1-summary.txt || true
+          echo "== $L"; tail -n 3 out/$L-summary.txt; echo "-- control gil=1:"; tail -n 1 out/$L-gil1-summary.txt
+          grep -h -E "^(DONE|  ERR)" out/$L-steady.log | head -20 || true
+          echo "TSan reports total (all frames): $(cat out/$L-cold*.log out/$L-steady.log | grep -c 'WARNING: ThreadSanitizer')" | tee out/total.txt
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ inputs.tag }}-${{ matrix.item.lib }}
+          path: out
