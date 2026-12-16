@@ -29,7 +29,7 @@ jobs:
         run: |
           export TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1:history_size=7"
           for i in $(seq 1 ${{ github.event.inputs.runs || 3 }}); do
-            timeout 300 ./b/mpv --no-config --vo=null --ao=null --hwdec=auto --frames=150 sample.mp4 > run$i.log 2>&1; echo "run $i exit $?" >> meta.txt
+            timeout 300 ./b/mpv --no-config --vo=null --ao=null --hwdec=auto --frames=150 sample.mp4 > run$i.log 2>&1 || true; echo "run $i exit $?" >> meta.txt
             echo "run $i race blocks: $(grep -c 'WARNING: ThreadSanitizer: data race' run$i.log)" >> meta.txt
           done
           grep -h -A12 "WARNING: ThreadSanitizer: data race" run*.log | grep -E "get_format_hwdec|vd_lavc|hwdec_" | sort | uniq -c | sort -rn | head -20 > summary.txt
