@@ -16,7 +16,7 @@ jobs:
           git -C m rev-parse HEAD | tee meta.txt
           echo "clang $(clang --version | head -1)" >> meta.txt
           export CC=clang CXX=clang++ TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1:history_size=7"
-          meson setup b m -Dbuildtype=debug -Db_sanitize=thread -Db_lundef=false -Dc_args="-O1 -fno-omit-frame-pointer" -Dlua=disabled -Dlibmpv=false -Dcplayer=true -Dvulkan=disabled -Dgl=disabled -Dx11=disabled -Dwayland=disabled -Dalsa=disabled -Dpulse=disabled -Dpipewire=disabled -Dlibplacebo=disabled -Dcplugins=disabled > meson.log 2>&1 || { grep -A8 "ERROR" meson.log | head -40; exit 1; }
+          meson setup b m -Dbuildtype=debug -Db_sanitize=thread -Db_lundef=false -Dc_args="-O1 -fno-omit-frame-pointer" -Dlua=disabled -Dlibmpv=false -Dcplayer=true -Dvulkan=disabled -Dgl=disabled -Dwayland=disabled -Dalsa=disabled -Dpulse=disabled -Dpipewire=disabled -Dcplugins=disabled > meson.log 2>&1 || { grep -A8 "ERROR" meson.log | head -40; exit 1; }
           ninja -C b > build.log 2>&1 || { tail -40 build.log; exit 1; }
           test -x b/mpv && echo BUILD_OK | tee -a meta.txt
       - name: sample and preflight
