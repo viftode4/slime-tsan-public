@@ -1,0 +1,39 @@
+name: mpv-tsan
+on:
+  workflow_dispatch:
+    inputs:
+      runs: {description: "repeat runs", default: "3"}
+jobs:
+  mpv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang meson ninja-build pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev ffmpeg
+      - name: pin and build mpv with TSan
+        run: |
+          set +e
+          git clone -q --depth 1 https://github.com/mpv-player/mpv m
+          git -C m rev-parse HEAD | tee meta.txt
+          echo "clang $(clang --version | head -1)" >> meta.txt
+          export CC=clang CXX=clang++ TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1:history_size=7"
+          meson setup b m -Dbuildtype=debug -Db_sanitize=thread -Db_lundef=false -Dc_args="-O1 -fno-omit-frame-pointer" -Dlua=disabled -Dlibmpv=false -Dcplayer=true -Dvulkan=disabled -Dgl=disabled -Dx11=disabled -Dwayland=disabled -Dalsa=disabled -Dpulse=disabled -Dpipewire=disabled -Dlibplacebo=disabled -Dcplugins=disabled > meson.log 2>&1 || { grep -A8 "ERROR" meson.log | head -40; exit 1; }
+          ninja -C b > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          test -x b/mpv && echo BUILD_OK | tee -a meta.txt
+      - name: sample and preflight
+        run: |
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=640x360:rate=25 -t 6 -c:v libx264 -pix_fmt yuv420p sample.mp4 && echo SAMPLE_OK
+          printf '#include <pthread.h>\nint c;void*f(void*a){c++;return 0;}int main(){pthread_t a,b;pthread_create(&a,0,f,0);pthread_create(&b,0,f,0);pthread_join(a,0);pthread_join(b,0);return 0;}' > pf.c
+          clang -fsanitize=thread -g pf.c -o pf -lpthread
+          for i in 1 2 3 4 5 6; do ./pf 2>&1 | grep -q "data race" && echo PF_OK && exit 0; done; echo PF_FAIL; exit 1
+      - name: run hwdec reproducer
+        run: |
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1:history_size=7"
+          for i in $(seq 1 ${{ github.event.inputs.runs || 3 }}); do
+            timeout 300 ./b/mpv --no-config --vo=null --ao=null --hwdec=auto --frames=150 sample.mp4 > run$i.log 2>&1; echo "run $i exit $?" >> meta.txt
+            echo "run $i race blocks: $(grep -c 'WARNING: ThreadSanitizer: data race' run$i.log)" >> meta.txt
+          done
+          grep -h -A12 "WARNING: ThreadSanitizer: data race" run*.log | grep -E "get_format_hwdec|vd_lavc|hwdec_" | sort | uniq -c | sort -rn | head -20 > summary.txt
+          cat meta.txt summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "mpv-tsan", path: "run*.log\nmeta.txt\nbuild.log\nmeson.log\nsummary.txt"}
