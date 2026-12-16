@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang meson ninja-build pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev ffmpeg
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang meson ninja-build pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev ffmpeg libplacebo-dev
       - name: pin and build mpv with TSan
         run: |
           set +e
