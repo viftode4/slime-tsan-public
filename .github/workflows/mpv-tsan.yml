@@ -12,7 +12,7 @@ jobs:
       - name: pin and build mpv with TSan
         run: |
           set +e
-          git clone -q --depth 1 https://github.com/mpv-player/mpv m
+          git clone -q --depth 1 --branch v0.39.0 https://github.com/mpv-player/mpv m
           git -C m rev-parse HEAD | tee meta.txt
           echo "clang $(clang --version | head -1)" >> meta.txt
           export CC=clang CXX=clang++ TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1:history_size=7"
