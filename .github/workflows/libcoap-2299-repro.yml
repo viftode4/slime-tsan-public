@@ -1,0 +1,86 @@
+# Made by SLIME. TSan check of the #2299 repro (delete a resource while its handler runs)
+# before = parent of PR #2301 merge (69f04cfc), after = #2301 merge (7f999ef6).
+name: libcoap-2299-repro
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+        include:
+          - side: before
+            sha: 69f04cfcfa311b6a865ed63498d30e7ca52a2dba
+          - side: after
+            sha: 7f999ef6f71f6e02a11286588cd1436731c40298
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang autoconf automake libtool pkg-config
+      - name: write repro
+        run: |
+          cat > repro.c <<'EOF'
+          /* gcc -fsanitize=thread -g repro.c -lcoap-3 -lpthread */
+          #include <coap3/coap.h>
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <arpa/inet.h>
+          static coap_context_t *sctx; static int port, in_h, go;
+          static void hnd(coap_resource_t *r, coap_session_t *s, const coap_pdu_t *rq, const coap_string_t *q, coap_pdu_t *rs){
+            (void)r;(void)s;(void)rq;(void)q; __atomic_store_n(&in_h,1,__ATOMIC_RELEASE);
+            while(!__atomic_load_n(&go,__ATOMIC_ACQUIRE)) usleep(1000);
+            coap_pdu_set_code(rs, COAP_RESPONSE_CODE_CONTENT); }
+          static void *srv(void *a){ (void)a; coap_address_t ad; coap_address_init(&ad); ad.addr.sin.sin_family=AF_INET;
+            ad.addr.sin.sin_addr.s_addr=htonl(INADDR_LOOPBACK); ad.addr.sin.sin_port=htons(56851); ad.size=sizeof(struct sockaddr_in);
+            coap_new_endpoint(sctx,&ad,COAP_PROTO_UDP); __atomic_store_n(&port,1,__ATOMIC_RELEASE);
+            for(int i=0;i<200;i++) coap_io_process(sctx,10); return NULL; }
+          int main(){ coap_startup(); coap_set_log_level(COAP_LOG_EMERG); sctx=coap_new_context(NULL);
+            coap_resource_t *r=coap_resource_init(coap_make_str_const("t"),0);
+            coap_register_request_handler(r,COAP_REQUEST_GET,hnd); coap_add_resource(sctx,r);
+            pthread_t t; pthread_create(&t,0,srv,0); while(!__atomic_load_n(&port,__ATOMIC_ACQUIRE)) usleep(1000);
+            coap_context_t *c=coap_new_context(NULL); coap_address_t ad; coap_address_init(&ad); ad.addr.sin.sin_family=AF_INET;
+            ad.addr.sin.sin_addr.s_addr=htonl(INADDR_LOOPBACK); ad.addr.sin.sin_port=htons(56851); ad.size=sizeof(struct sockaddr_in);
+            coap_session_t *s=coap_new_client_session(c,NULL,&ad,COAP_PROTO_UDP);
+            coap_pdu_t *p=coap_pdu_init(COAP_MESSAGE_CON,COAP_REQUEST_CODE_GET,coap_new_message_id(s),coap_session_max_pdu_size(s));
+            coap_add_option(p,COAP_OPTION_URI_PATH,1,(const uint8_t*)"t"); coap_send(s,p); coap_io_process(c,10);
+            while(!__atomic_load_n(&in_h,__ATOMIC_ACQUIRE)) usleep(1000);
+            coap_delete_resource(sctx,r);
+            coap_resource_t *r2=coap_resource_init(coap_make_str_const("t"),0);
+            coap_register_request_handler(r2,COAP_REQUEST_GET,hnd); coap_add_resource(sctx,r2);
+            __atomic_store_n(&go,1,__ATOMIC_RELEASE);
+            pthread_join(t,0); puts("done"); return 0; }
+          EOF
+      - name: build libcoap with TSan
+        run: |
+          git clone -q https://github.com/obgm/libcoap src
+          git -C src checkout -q ${{ matrix.sha }}
+          echo "commit $(git -C src rev-parse HEAD)" | tee meta.txt
+          cd src
+          ./autogen.sh > ../autogen.log 2>&1
+          CC=clang CFLAGS="-fsanitize=thread -g -O1" LDFLAGS="-fsanitize=thread" \
+            ./configure --prefix=$HOME/inst --enable-thread-safe --disable-documentation --disable-examples > ../configure.log 2>&1
+          make -j4 > ../build.log 2>&1 && make install > ../install.log 2>&1 || { tail -n 40 ../build.log; exit 1; }
+      - name: compile and run repro
+        run: |
+          set +e
+          clang -fsanitize=thread -g -O1 -I$HOME/inst/include -I$HOME/inst/include/coap3 repro.c -L$HOME/inst/lib -lcoap-3 -lpthread -o repro > compile.log 2>&1
+          echo "compile exit $?" | tee -a compile.log
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=66"
+          export LD_LIBRARY_PATH=$HOME/inst/lib
+          timeout 60 ./repro > run.out 2> run.err
+          echo "run exit $?" | tee run.exit
+          echo "== TSAN WARNINGS"; grep -c "WARNING: ThreadSanitizer" run.err
+          echo "== TSAN SUMMARIES"; grep -h "SUMMARY: ThreadSanitizer" run.err | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn | head -20
+          echo "== RESOURCE-RELATED REPORT LINES"; grep -n "coap_resource\|coap_threadsafe\|coap_net.c" run.err | head -n 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repro-${{ matrix.side }}
+          path: |
+            meta.txt
+            compile.log
+            run.out
+            run.err
+            run.exit
