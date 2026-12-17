@@ -44,6 +44,15 @@ jobs:
           echo "commit $(git -C s rev-parse HEAD)" | tee meta.txt
           cmake --build b -j4 > build.log 2>&1 || { tail -n 30 build.log; exit 1; }
           cd b
+          if [ "${{ matrix.t }}" = libcoap ]; then
+            for i in $(seq 1 ${{ inputs.runs }}); do
+              ./testdriver > ../run$i.log 2>&1; echo "testdriver exit $?" >> ../run$i.log
+              tail -n 3 ../run$i.log
+            done
+            cd ..; echo "== CUNIT"; grep -h -E "asserts|suites|tests  |testdriver exit" run*.log | sort | uniq -c
+            echo "== TSAN SUMMARIES"; grep -h "SUMMARY: ThreadSanitizer" run*.log | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn
+            exit 0
+          fi
           if [ "${{ matrix.t }}" = curl ]; then
             for i in $(seq 1 ${{ inputs.runs }}); do
               ninja -j4 testdeps >/dev/null 2>&1
