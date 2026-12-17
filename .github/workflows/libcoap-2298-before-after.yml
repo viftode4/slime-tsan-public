@@ -1,0 +1,70 @@
+name: libcoap-2298-before-after
+# Before/after TSan check of obgm/libcoap#2298 (coap_make_str_const in examples/coap-server.c).
+# before = parent 0c999843, after = merge 49e02d3a. Same driver for both. Made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      secs: {description: "seconds of client load", default: "40"}
+      clients: {description: "concurrent clients", default: "12"}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+        include:
+          - side: before
+            sha: 0c999843652b2b74b77d79e75b0a403d323ea3c2
+          - side: after
+            sha: 49e02d3a31092b2d4d808e8b3dc0ce69b4237e5b
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang autoconf automake libtool pkg-config
+      - name: clone and build with TSan
+        run: |
+          git clone -q https://github.com/obgm/libcoap src
+          git -C src checkout -q ${{ matrix.sha }}
+          echo "commit $(git -C src rev-parse HEAD)" | tee meta.txt
+          cd src
+          ./autogen.sh > ../autogen.log 2>&1
+          CC=clang CFLAGS="-fsanitize=thread -g -O1" LDFLAGS="-fsanitize=thread" \
+            ./configure --enable-examples --disable-documentation --enable-thread-safe > ../configure.log 2>&1
+          make -j4 > ../build.log 2>&1 || { tail -n 40 ../build.log; exit 1; }
+          ls -la examples/coap-server examples/coap-client
+      - name: drive GET /time
+        run: |
+          set +e
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=66"
+          cd src
+          examples/coap-server -p 5683 > ../server.out 2> ../server.err &
+          SPID=$!
+          sleep 3
+          END=$((SECONDS + ${{ inputs.secs || '40' }}))
+          CPIDS=""
+          for c in $(seq ${{ inputs.clients || '12' }}); do
+            ( ok=0; bad=0; while [ $SECONDS -lt $END ]; do
+                if examples/coap-client -m get coap://127.0.0.1:5683/time > /dev/null 2>> ../client$c.err; then ok=$((ok+1)); else bad=$((bad+1)); fi
+              done; echo "client $c ok=$ok bad=$bad" >> ../clients.txt ) &
+            CPIDS="$CPIDS $!"
+          done
+          wait $CPIDS
+          sleep 2
+          kill $SPID 2>/dev/null; sleep 2
+          cd ..
+          echo "== CLIENT RESULTS"; sort clients.txt
+          echo "== TSAN WARNINGS (server)"; grep -c "WARNING: ThreadSanitizer" server.err
+          echo "== TSAN SUMMARIES (server)"; grep -h "SUMMARY: ThreadSanitizer" server.err | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn | head -20
+          echo "== TSAN WARNINGS (client, noise only)"; cat client*.err 2>/dev/null | grep -c "WARNING: ThreadSanitizer"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libcoap-2298-${{ matrix.side }}
+          path: |
+            meta.txt
+            build.log
+            configure.log
+            server.out
+            server.err
+            clients.txt
+            client*.err
