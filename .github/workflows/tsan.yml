@@ -45,6 +45,7 @@ jobs:
           cmake --build b -j4 > build.log 2>&1 || { tail -n 30 build.log; exit 1; }
           cd b
           if [ "${{ matrix.t }}" = libcoap ]; then
+            for f in $(find . -type f \( -name testdriver -o -name "libcoap*.so*" -o -name "libcoap*.a" \)); do echo "INSTR $f tsan_syms=$(nm "$f" 2>/dev/null | grep -c __tsan_)"; done | tee ../instr.txt
             for i in $(seq 1 ${{ inputs.runs }}); do
               ./testdriver > ../run$i.log 2>&1; echo "testdriver exit $?" >> ../run$i.log
               tail -n 3 ../run$i.log
@@ -69,4 +70,4 @@ jobs:
           echo "== TSAN SUMMARIES"; grep -h "SUMMARY: ThreadSanitizer" run*.log | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "tsan-${{ matrix.t }}", path: "run*.log\nmeta.txt\nbuild.log"}
+        with: {name: "tsan-${{ matrix.t }}", path: "run*.log\nmeta.txt\nbuild.log\ninstr.txt"}
