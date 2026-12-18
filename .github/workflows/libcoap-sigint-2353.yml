@@ -1,0 +1,65 @@
+name: libcoap-sigint-2353
+# Made by SLIME. SIGINT-path repeat: develop 359446de vs PR #2353 head e71d0265.
+# Build once at 49e02d3a (after #2298), run the same 10 s driver 5 times. Made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      reps: {description: "repeat count", default: "5"}
+      secs: {description: "seconds per run", default: "10"}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, pr]
+        include:
+          - side: base
+            sha: 359446de
+          - side: pr
+            sha: e71d0265c4bd766beb80bf32ae10e8d8adadc016
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang autoconf automake libtool pkg-config
+      - name: build with TSan
+        run: |
+          git clone -q https://github.com/obgm/libcoap src
+          git -C src checkout -q ${{ matrix.sha }}
+          git -C src rev-parse HEAD | tee meta.txt
+          cd src
+          ./autogen.sh > ../autogen.log 2>&1
+          CC=clang CFLAGS="-fsanitize=thread -g -O1" LDFLAGS="-fsanitize=thread" ./configure --enable-examples --disable-documentation --enable-thread-safe > ../configure.log 2>&1
+          make -j4 > ../build.log 2>&1 || { tail -n 40 ../build.log; exit 1; }
+      - name: repeat driver
+        run: |
+          set +e
+          export TSAN_OPTIONS="halt_on_error=0:exitcode=66"
+          cd src
+          for r in $(seq ${{ inputs.reps || '5' }}); do
+            examples/coap-server -p 5683 > ../server$r.out 2> ../server$r.err &
+            SPID=$!
+            sleep 3
+            END=$((SECONDS + ${{ inputs.secs || '10' }}))
+            CPIDS=""
+            for c in $(seq 12); do
+              ( while [ $SECONDS -lt $END ]; do examples/coap-client -m get coap://127.0.0.1:5683/time > /dev/null 2>&1; done ) &
+              CPIDS="$CPIDS $!"
+            done
+            wait $CPIDS
+            kill -INT $SPID 2>/dev/null; sleep 3; kill -9 $SPID 2>/dev/null
+            wait $SPID 2>/dev/null
+          done
+          cd ..
+          for r in $(seq ${{ inputs.reps || '5' }}); do
+            echo "run $r: warnings=$(grep -c 'WARNING: ThreadSanitizer' server$r.err) sigint_path=$(grep -c 'SUMMARY: ThreadSanitizer.*\(handle_sigint\|coap_send_recv_terminate\|coap_lock_unlock_func\|coap_thread_sigint_handler\)' server$r.err) make_str_const=$(grep -c 'SUMMARY: ThreadSanitizer.*coap_make_str_const' server$r.err)"
+          done
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libcoap-sigint-2353-${{ matrix.side }}
+          path: |
+            build.log
+            meta.txt
+            server*.err
+            server*.out
