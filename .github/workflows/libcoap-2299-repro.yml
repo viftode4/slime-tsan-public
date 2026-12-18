@@ -10,12 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        side: [before, after, develop]
         include:
           - side: before
             sha: 69f04cfcfa311b6a865ed63498d30e7ca52a2dba
           - side: after
             sha: 7f999ef6f71f6e02a11286588cd1436731c40298
+          - side: develop
+            sha: 359446deea1f3a1409216020f7601d08f1278dc2
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang autoconf automake libtool pkg-config
       - name: write repro
