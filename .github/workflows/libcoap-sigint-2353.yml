@@ -13,17 +13,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [base, pr]
+        side: [base, pr-old, pr]
         include:
           - side: base
             sha: 359446de
-          - side: pr
+          - side: pr-old
             sha: e71d0265c4bd766beb80bf32ae10e8d8adadc016
+          - side: pr
+            sha: 1756a1ba781f180ef30da3c954a65d4690cd1121
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang autoconf automake libtool pkg-config
       - name: build with TSan
         run: |
           git clone -q https://github.com/obgm/libcoap src
+          git -C src fetch -q origin 'refs/pull/2353/head:refs/heads/pr2353'
           git -C src checkout -q ${{ matrix.sha }}
           git -C src rev-parse HEAD | tee meta.txt
           cd src
