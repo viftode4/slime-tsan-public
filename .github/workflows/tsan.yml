@@ -3,7 +3,7 @@ name: tsan
 on:
   workflow_dispatch:
     inputs:
-      targets: {description: "space-separated: libxml2 curl libevent openssl", default: "libxml2 curl libevent"}
+      targets: {description: "space-separated: libxml2 curl libevent openssl jemalloc", default: "libxml2 curl libevent"}
       runs: {default: "4"}
 jobs:
   plan:
@@ -40,8 +40,17 @@ jobs:
             re2) git clone -q --depth 1 https://github.com/google/re2 s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DRE2_BUILD_TESTING=ON ;;
             leveldb) git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/google/leveldb s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DLEVELDB_BUILD_TESTS=ON -DLEVELDB_BUILD_BENCHMARKS=OFF ;;
             protobuf) git clone -q --depth 1 https://github.com/abseil/abseil-cpp a; cmake -S a -B ab -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 -DABSL_PROPAGATE_CXX_STD=ON -DCMAKE_CXX_FLAGS="$F" -DCMAKE_INSTALL_PREFIX=$PWD/absl-inst -DABSL_BUILD_TESTING=OFF -DABSL_BUILD_TEST_HELPERS=ON >/dev/null && cmake --build ab -j4 >/dev/null && cmake --install ab >/dev/null; git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/protocolbuffers/protobuf s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -Dprotobuf_BUILD_TESTS=ON -Dprotobuf_ABSL_PROVIDER=package -DCMAKE_PREFIX_PATH=$PWD/absl-inst -Dprotobuf_BUILD_CONFORMANCE=OFF ;;
+            jemalloc) git clone -q --depth 1 https://github.com/jemalloc/jemalloc s; cd s && ./autogen.sh >/dev/null 2>&1 && CFLAGS="$F" LDFLAGS="-fsanitize=thread" ./configure --enable-debug --enable-prof >/dev/null 2>&1; cd .. ;;
           esac
           echo "commit $(git -C s rev-parse HEAD)" | tee meta.txt
+          if [ "${{ matrix.t }}" = jemalloc ]; then
+            make -C s -j4 > build.log 2>&1 && make -C s -j4 tests > build_tests.log 2>&1 || { tail -n 30 build.log build_tests.log; exit 1; }
+            cd s
+            for i in $(seq 1 ${{ inputs.runs }}); do setarch x86_64 -R make check -j2 > ../run$i.log 2>&1; echo "make check exit $?" >> ../run$i.log; tail -n 4 ../run$i.log; done
+            cd ..; echo "== EXERCISED"; grep -h -E "^# (TOTAL|PASS|FAIL|ERROR)|make check exit" run*.log | sort | uniq -c
+            echo "== TSAN SUMMARIES"; grep -h "SUMMARY: ThreadSanitizer" run*.log | sed 's/(BuildId.*//' | sort | uniq -c | sort -rn
+            exit 0
+          fi
           cmake --build b -j4 > build.log 2>&1 || { tail -n 30 build.log; exit 1; }
           cd b
           if [ "${{ matrix.t }}" = libcoap ]; then
