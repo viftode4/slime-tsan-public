@@ -1,0 +1,27 @@
+name: layotto-before-after
+# go test -race on two layotto packages at master and at the fix branch. made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        run: |
+          git clone -q https://github.com/viftode4/layotto src
+          cd src; git fetch -q origin master 2>/dev/null || true
+          git remote add up https://github.com/mosn/layotto && git fetch -q --depth 1 up master
+          if [ "${{ matrix.which }}" = base ]; then git checkout -q FETCH_HEAD; git checkout -q fix-stream-lock-and-md5-race -- pkg/grpc/default_api/api_subscribe_test.go 2>/dev/null || git checkout -q origin/fix-stream-lock-and-md5-race -- pkg/grpc/default_api/api_subscribe_test.go; else git checkout -q origin/fix-stream-lock-and-md5-race; fi
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          pk="./pkg/filter/network/tcpcopy/persistence/ ./pkg/grpc/default_api/"
+          for i in $(seq 1 6); do
+            go test -race -count=1 $pk > ../o$i.log 2>&1 && r=pass || r=fail
+            echo "run $i $r races $(grep -c 'WARNING: DATA RACE' ../o$i.log) md5 $(grep -c 'persistence.go:1[78][0-9]' ../o$i.log) lockfail $(grep -c 'stream lock was not released' ../o$i.log)"
+          done
+          cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
