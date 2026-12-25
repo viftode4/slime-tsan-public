@@ -20,7 +20,7 @@ jobs:
           if [ "${{ matrix.which }}" = base ]; then git checkout -q FETCH_HEAD; else git checkout -q origin/fix-shell-timeout-flags-race; fi
           echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            timeout 10m go test -race -count=1 ./plugin/shell/ > ../o$i.log 2>&1
+            timeout 10m go test -race -count=1 ./plugin/shell/ > ../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) shell.go $(grep -cE 'plugin/shell/shell.go' ../o$i.log)"
           done
           cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c

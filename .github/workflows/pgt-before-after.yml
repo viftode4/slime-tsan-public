@@ -20,7 +20,7 @@ jobs:
           if [ "${{ matrix.which }}" = base ]; then git checkout -q FETCH_HEAD; git checkout -q origin/fix-active-chains-and-logtype-races -- internal/scheduler/chain_test.go; else git checkout -q origin/fix-active-chains-and-logtype-races; fi
           echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
           for i in 1 2 3; do
-            timeout 25m go test -race -count=1 ./internal/scheduler/ ./internal/pgengine/ > ../o$i.log 2>&1
+            timeout 25m go test -race -count=1 ./internal/scheduler/ ./internal/pgengine/ > ../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) chain.go $(grep -cE 'scheduler/chain.go:(8|12|13)[0-9]' ../o$i.log) bootstrap.go $(grep -cE 'pgengine/bootstrap.go:16[0-9]' ../o$i.log) termtest $(grep -c -- '--- FAIL: TestTerminateChains' ../o$i.log)"
           done
           cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
