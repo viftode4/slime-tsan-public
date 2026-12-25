@@ -15,8 +15,8 @@ jobs:
       - name: run
         run: |
           git clone -q https://github.com/viftode4/layotto src
-          cd src; git fetch -q origin master 2>/dev/null || true
-          git remote add up https://github.com/mosn/layotto && git fetch -q --depth 1 up master
+          cd src; git fetch -q origin fix-stream-lock-and-md5-race
+          git remote add up https://github.com/mosn/layotto && git fetch -q --depth 1 up main
           if [ "${{ matrix.which }}" = base ]; then git checkout -q FETCH_HEAD; git checkout -q fix-stream-lock-and-md5-race -- pkg/grpc/default_api/api_subscribe_test.go 2>/dev/null || git checkout -q origin/fix-stream-lock-and-md5-race -- pkg/grpc/default_api/api_subscribe_test.go; else git checkout -q origin/fix-stream-lock-and-md5-race; fi
           echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
           pk="./pkg/filter/network/tcpcopy/persistence/ ./pkg/grpc/default_api/"
