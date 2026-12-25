@@ -1,0 +1,27 @@
+name: gobackup-before-after
+# go test -race on gobackup ./config/ at main and at the fix branch. made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q https://github.com/viftode4/gobackup src
+          cd src; git remote add up https://github.com/gobackup/gobackup && git fetch -q --depth 1 up main
+          if [ "${{ matrix.which }}" = base ]; then git checkout -q FETCH_HEAD; else git checkout -q origin/fix-config-init-viper-race; fi
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          for i in 1 2 3 4 5 6 7 8; do
+            timeout 10m go test -race -count=3 ./config/ > ../o$i.log 2>&1 || true
+            echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) manager.go $(grep -cE 'config/config.go' ../o$i.log)"
+          done
+          cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
+          grep -h -A12 'WARNING: DATA RACE' ../o1.log | head -40
