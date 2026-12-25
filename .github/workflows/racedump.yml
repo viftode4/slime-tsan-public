@@ -1,0 +1,23 @@
+name: racedump
+# print the first full race reports of one repo's tests. made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: {description: "owner/repo", default: "nadoo/glider"}
+      pkgs: {description: "go packages", default: "./proxy/..."}
+jobs:
+  d:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q --depth 1 https://github.com/${{ inputs.repo }} src
+          cd src
+          go test -race -count=1 ${{ inputs.pkgs }} > ../o.log 2>&1 || true
+          echo "races $(grep -c 'WARNING: DATA RACE' ../o.log)"
+          grep -E "^(--- FAIL|FAIL|ok)" ../o.log | sort | uniq -c
+          awk '/WARNING: DATA RACE/{n++} n>=1 && n<=3' ../o.log | grep -v "^\s*$" | sed 's#/home/runner/work/[^/]*/[^/]*/src/##' | head -120
