@@ -1,0 +1,32 @@
+name: gorace
+# Go race detector over each library's own tests, 3 repeats. made by SLIME.
+on:
+  workflow_dispatch:
+    inputs:
+      repos: {description: "JSON list of owner/repo", default: '["hashicorp/golang-lru","patrickmn/go-cache","sourcegraph/conc","jackc/puddle","fsnotify/fsnotify","robfig/cron","gorilla/websocket","coocood/freecache","allegro/bigcache","dgraph-io/ristretto","eko/gocache","go-co-op/gocron","panjf2000/ants","sony/gobreaker","cenkalti/backoff","reugn/go-streams"]'}
+      runs: {description: "go test -count", default: "3"}
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJSON(inputs.repos) }}
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q --depth 1 https://github.com/${{ matrix.repo }} src
+          cd src; echo "repo ${{ matrix.repo }} commit $(git rev-parse HEAD) $(go version)" | tee ../meta.txt
+          timeout 30m go test -race -count=${{ inputs.runs }} -timeout 20m ./... > ../out.log 2>&1; echo "exit $?" | tee -a ../meta.txt
+          grep -c "WARNING: DATA RACE" ../out.log | sed 's/^/races /' | tee -a ../meta.txt
+      - name: summary
+        run: |
+          echo "== ${{ matrix.repo }}"; cat meta.txt
+          grep -A14 "WARNING: DATA RACE" out.log | head -80 || true
+          grep -E "^(FAIL|ok|---)" out.log | head -30 || true
+      - uses: actions/upload-artifact@v4
+        with: {name: "go-${{ strategy.job-index }}", path: "meta.txt\nout.log", retention-days: 5}
