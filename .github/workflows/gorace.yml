@@ -22,7 +22,7 @@ jobs:
           git clone -q --depth 1 https://github.com/${{ matrix.repo }} src
           cd src; echo "repo ${{ matrix.repo }} commit $(git rev-parse HEAD) $(go version)" | tee ../meta.txt
           timeout 30m go test -race -count=${{ inputs.runs }} -timeout 20m ./... > ../out.log 2>&1; echo "exit $?" | tee -a ../meta.txt
-          grep -c "WARNING: DATA RACE" ../out.log | sed 's/^/races /' | tee -a ../meta.txt
+          (grep -c "WARNING: DATA RACE" ../out.log || true) | sed 's/^/races /' | tee -a ../meta.txt
       - name: summary
         run: |
           echo "== ${{ matrix.repo }}"; cat meta.txt
