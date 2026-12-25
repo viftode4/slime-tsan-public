@@ -1,0 +1,35 @@
+name: fpgo-before-after
+# go test -race on fpGo worker/ at base and at the fix branch, 20 runs each. made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        run: |
+          if [ "${{ matrix.which }}" = base ]; then git clone -q https://github.com/TeaEntityLab/fpGo src && git -C src checkout -q 1547e5e; else git clone -q -b fix-worker-pool-settings-race https://github.com/viftode4/fpGo src; fi
+          cd src; echo "which ${{ matrix.which }} commit $(git rev-parse --short HEAD) $(go version)"
+          pass=0; fail=0; races=0; racyruns=0
+          for i in $(seq 1 20); do
+            go test -race -count=1 ./worker/ > ../o$i.log 2>&1 && pass=$((pass+1)) || fail=$((fail+1))
+            n=$(grep -c "WARNING: DATA RACE" ../o$i.log || true); races=$((races+n)); [ "$n" -gt 0 ] && racyruns=$((racyruns+1))
+            echo "run $i races $n $(grep -E '^--- FAIL' ../o$i.log | tr '\n' ' ')"
+          done
+          echo "SUMMARY ${{ matrix.which }}: pass $pass fail $fail runs_with_race $racyruns total_race_reports $races"
+          # library-code races: report whose both top frames are outside _test.go
+          cat ../o*.log | python3 -c "
+          import sys,re
+          t=sys.stdin.read().split('WARNING: DATA RACE')[1:]
+          lib=0
+          for b in t:
+              parts=re.split(r'\n(?:Previous )?(?:read|write|Read|Write)[^\n]*:\n',b)
+              tops=[re.findall(r'\n?  (\S+)\(\)\n\s+(\S+?):(\d+)',p) for p in parts[1:3]]
+              if all(x and 'pool.go' in x[0][1] for x in tops): lib+=1
+          print('SUMMARY pool.go-vs-pool.go reports',lib)"
