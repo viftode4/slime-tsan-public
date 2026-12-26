@@ -1,0 +1,27 @@
+name: portieris-before-after
+# go test -race on IBM/portieris pkg/verifier/vulnerability: upstream main (base) vs fix branch (fix). made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q https://github.com/viftode4/portieris src
+          cd src; git remote add up https://github.com/IBM/portieris && git fetch -q --depth 1 up main
+          if [ "${{ matrix.which }}" = fix ]; then git checkout -q origin/fix-authenticator-cache-race; else git checkout -q FETCH_HEAD; fi
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          for i in 1 2 3 4 5 6 7 8; do
+            timeout 20m go test -race -count=3 ./pkg/verifier/vulnerability/ > ../o$i.log 2>&1 || true
+            echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) pass $(grep -c '^ok' ../o$i.log) fail $(grep -c '^FAIL' ../o$i.log)"
+          done
+          for i in 1 2 3; do echo "== run $i summary"; grep -E '^(--- FAIL|FAIL|ok|panic)' ../o$i.log | sort | uniq -c; done
+          for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A14 'WARNING: DATA RACE' ../o$i.log | head -30; break; fi; done
