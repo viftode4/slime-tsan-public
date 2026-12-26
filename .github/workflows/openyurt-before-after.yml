@@ -27,4 +27,5 @@ jobs:
             timeout 20m go test -race -count=3 $PK > ../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) factory-races $(grep -c 'factory.go' ../o$i.log) pass $(grep -c '^ok' ../o$i.log) fail $(grep -c '^FAIL' ../o$i.log)"
           done
+          for i in 1 2 3; do echo "== run $i summary"; grep -E '^(--- FAIL|FAIL|ok|panic)' ../o$i.log | sort | uniq -c; done
           for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A14 'WARNING: DATA RACE' ../o$i.log | head -30; break; fi; done
