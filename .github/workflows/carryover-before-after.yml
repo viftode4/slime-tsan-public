@@ -15,7 +15,6 @@ jobs:
       - name: run
         continue-on-error: true
         run: |
-          export CGO_ENABLED=0
           git clone -q https://github.com/viftode4/carryover src
           cd src; git remote add up https://github.com/akfaiz/carryover && git fetch -q --depth 1 up HEAD
           if [ "${{ matrix.which }}" = fix ]; then git checkout -q origin/fix-store-returned-game-shares-maps; else git checkout -q FETCH_HEAD; fi
@@ -25,5 +24,6 @@ jobs:
             timeout 20m go test -race -count=3 ./internal/library/ ./services/ > ../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) library $(grep -c 'internal/library/' ../o$i.log) fatalmap $(grep -c 'concurrent map' ../o$i.log)"
           done
+          head -5 ../o1.log
           cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
           for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A30 'WARNING: DATA RACE' ../o$i.log | head -90; break; fi; done
