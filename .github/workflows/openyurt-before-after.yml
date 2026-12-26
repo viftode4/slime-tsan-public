@@ -1,0 +1,30 @@
+name: openyurt-before-after
+# go test -race on openyurtio/openyurt: upstream HEAD (base), HEAD plus only the new test on unlocked code (basetest), and the fix branch (fix). made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, basetest, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q https://github.com/viftode4/openyurt src
+          cd src; git remote add up https://github.com/openyurtio/openyurt && git fetch -q --depth 1 up master
+          case "${{ matrix.which }}" in
+            fix) git checkout -q origin/fix-cert-template-race; PK="./pkg/util/certmanager/factory/ ./pkg/yurthub/certificate/manager/ ./cmd/yurthub/app/config/";;
+            basetest) git checkout -q origin/oy-basetest; PK="./pkg/util/certmanager/factory/";;
+            base) git checkout -q FETCH_HEAD; PK="./pkg/util/certmanager/factory/ ./pkg/yurthub/certificate/manager/ ./cmd/yurthub/app/config/";;
+          esac
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          for i in 1 2 3 4 5 6 7 8; do
+            timeout 20m go test -race -count=3 $PK > ../o$i.log 2>&1 || true
+            echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) factory-races $(grep -c 'factory.go' ../o$i.log) pass $(grep -c '^ok' ../o$i.log) fail $(grep -c '^FAIL' ../o$i.log)"
+          done
+          for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A14 'WARNING: DATA RACE' ../o$i.log | head -30; break; fi; done
