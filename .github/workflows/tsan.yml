@@ -31,6 +31,8 @@ jobs:
           F="-fsanitize=thread -g -O1 -fno-omit-frame-pointer"
           export CC=clang CXX=clang++ TSAN_OPTIONS="halt_on_error=0:exitcode=66:second_deadlock_stack=1"
           case "${{ matrix.t }}" in
+            cares) git clone -q --depth 1 https://github.com/c-ares/c-ares s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DCARES_BUILD_TESTS=ON -DCARES_BUILD_TOOLS=OFF ;;
+            mimalloc) git clone -q --depth 1 https://github.com/microsoft/mimalloc s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DMI_BUILD_TESTS=ON ;;
             libxml2) git clone -q --depth 1 https://github.com/GNOME/libxml2 s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_THREADS=ON ;;
             curl) git clone -q --depth 1 https://github.com/curl/curl s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DCURL_USE_OPENSSL=ON -DBUILD_TESTING=ON -DCURL_ENABLE_SSL=ON ;;
             libcoap) git clone -q --depth 1 https://github.com/obgm/libcoap s; cmake -S s -B b -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$F" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DENABLE_THREAD_SAFE=ON -DENABLE_TESTS=ON -DENABLE_DOCS=OFF ;;
