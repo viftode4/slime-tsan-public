@@ -1,0 +1,27 @@
+name: tegola-before-after
+# go test -race on tegola ./maths/makevalid/ at main and at the fix branch. made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q https://github.com/viftode4/tegola src
+          cd src; git remote add up https://github.com/go-spatial/tegola && git fetch -q --depth 1 up 66190c86dc1ceb63aff83851975ac385cc9fef34
+          if [ "${{ matrix.which }}" = base ]; then git checkout -q FETCH_HEAD; else git checkout -q origin/fix-makevalid-worker-err-race; fi
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          for i in 1 2 3 4 5 6 7 8; do
+            timeout 10m go test -race -count=3 ./maths/makevalid/ > ../o$i.log 2>&1 || true
+            echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) makevalid $(grep -cE 'maths/makevalid/main.go' ../o$i.log)"
+          done
+          cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
+          for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A40 'WARNING: DATA RACE' ../o$i.log | head -90; break; fi; done
