@@ -1,0 +1,28 @@
+name: dmetrics-before-after2
+# go test -race -vet on dmetrics at upstream develop (+ the new test file) and at the fix branch. made by SLIME.
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q https://github.com/viftode4/dmetrics src
+          cd src; git remote add up https://github.com/streamingfast/dmetrics && git fetch -q up develop
+          if [ "${{ matrix.which }}" = base ]; then git checkout -q up/develop; git checkout -q origin/fix-counter-total-race -- concurrent_total_test.go; else git checkout -q origin/fix-counter-total-race; fi
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          go vet . 2>&1 | tail -5
+          for i in 1 2 3 4 5 6 7 8; do
+            timeout 10m go test -race -count=1 -run ConcurrentTotal . > ../o$i.log 2>&1 || true
+            echo "run $i ConcurrentTotal races $(grep -c 'WARNING: DATA RACE' ../o$i.log) fails $(grep -c -- '--- FAIL' ../o$i.log)"
+          done
+          cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
+          for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A14 'WARNING: DATA RACE' ../o$i.log | head -40; break; fi; done
