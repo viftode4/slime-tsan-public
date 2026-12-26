@@ -24,4 +24,4 @@ jobs:
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) s3files $(grep -cE 'internal/db/gist.go' ../o$i.log)"
           done
           cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
-          grep -h -A12 'WARNING: DATA RACE' ../o1.log | head -40
+          for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A40 'WARNING: DATA RACE' ../o$i.log | head -90; break; fi; done
