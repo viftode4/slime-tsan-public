@@ -12,7 +12,7 @@ jobs:
       - uses: actions/setup-go@v5
         with: {go-version: stable}
       - name: deps
-        run: sudo apt-get install -y -q socat bubblewrap >/dev/null 2>&1; which socat bwrap
+        run: sudo apt-get install -y -q socat bubblewrap uidmap >/dev/null 2>&1; sudo chmod u+s $(which bwrap); which socat bwrap
       - name: run
         continue-on-error: true
         run: |
