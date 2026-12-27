@@ -18,9 +18,12 @@ jobs:
           git clone -q --filter=blob:none https://github.com/viftode4/dify-plugin-daemon src
           cd src; git remote add up https://github.com/langgenius/dify-plugin-daemon && git fetch -q --depth 1 up main
           if [ "${{ matrix.which }}" = fix ]; then git checkout -q origin/fix-debugging-server-stop-race; else git checkout -q FETCH_HEAD; fi
+          docker compose -f integration/docker/docker-compose.ci.yml up -d redis postgres
+          sleep 15
+          go run cmd/license/generate/main.go > ../license.log 2>&1 || tail -3 ../license.log
           echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
           for i in 1 2 3 4 5 6 7 8; do
-            timeout 20m go test -race -count=1 -skip TestLaunchAndClosePluginServer -v ./internal/core/debugging_runtime/ > ../o$i.log 2>&1 || true
+            timeout 20m go test -race -count=1 -timeout 5m -v ./internal/core/debugging_runtime/ > ../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log) pass $(grep -c '^ok' ../o$i.log) fail $(grep -c '^FAIL' ../o$i.log) build-fail $(grep -c 'build failed\|\[setup failed\]' ../o$i.log)"
           done
           for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A10 'WARNING: DATA RACE' ../o$i.log | head -30; break; fi; done
