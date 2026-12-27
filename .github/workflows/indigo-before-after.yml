@@ -21,7 +21,7 @@ jobs:
           go test -race -c -o $GITHUB_WORKSPACE/g.test ./cmd/tap/
           cd cmd/tap
           for i in $(seq 1 20); do
-            timeout 5m $GITHUB_WORKSPACE/g.test -test.run 'TestHealthcheck|TestAddAndRemoveRepos|TestStats' -test.count=1 > $GITHUB_WORKSPACE/o$i.log 2>&1 || true
+            timeout 5m $GITHUB_WORKSPACE/g.test -test.count=1 > $GITHUB_WORKSPACE/o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' $GITHUB_WORKSPACE/o$i.log) fails $(grep -c -- '--- FAIL' $GITHUB_WORKSPACE/o$i.log)"
           done
           cat $GITHUB_WORKSPACE/o*.log | grep -E "^(--- FAIL|FAIL|ok|PASS)" | sort | uniq -c
