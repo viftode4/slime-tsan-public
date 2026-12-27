@@ -11,6 +11,8 @@ jobs:
     steps:
       - uses: actions/setup-go@v5
         with: {go-version: stable}
+      - name: deps
+        run: sudo apt-get install -y -q socat bubblewrap >/dev/null 2>&1; which socat bwrap
       - name: run
         continue-on-error: true
         run: |
@@ -25,6 +27,6 @@ jobs:
             timeout 5m ../../../t.test -test.run 'TestIntegrationServiceLifecycle|TestConcurrentServiceOperations|TestStopService|TestStartService' -test.count=1 > ../../../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../../../o$i.log) fails $(grep -c -- '--- FAIL' ../../../o$i.log)"
           done
-          head -40 ../../../o1.log
+          head -12 ../../../o1.log | cut -c1-200
           cat ../../../o*.log | grep -E "^(--- FAIL|FAIL|ok|PASS)" | sort | uniq -c
           for i in $(seq 1 20); do if grep -q 'WARNING: DATA RACE' ../../../o$i.log; then grep -h -A30 'WARNING: DATA RACE' ../../../o$i.log | head -70; break; fi; done
