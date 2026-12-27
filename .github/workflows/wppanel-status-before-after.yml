@@ -19,7 +19,7 @@ jobs:
           if [ "${{ matrix.which }}" = fix ]; then git checkout -q origin/fix-enqueue-status-race; else git checkout -q FETCH_HEAD; fi
           echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
           for i in 1 2 3 4 5 6 7 8; do
-            timeout 20m go test -race -count=3 -run "TestUploadRestore|TestWPUpdateBackupRestore" ./handlers/ > ../o$i.log 2>&1 || true
+            timeout 20m go test -race -count=5 -run "^TestUploadRestoreKeepsCompatibleResponseShape$" ./handlers/ > ../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log)"
           done
           head -5 ../o1.log
