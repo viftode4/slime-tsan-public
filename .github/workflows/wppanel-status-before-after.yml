@@ -3,7 +3,7 @@ on: workflow_dispatch
 jobs:
   ba:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -18,10 +18,16 @@ jobs:
           cd src; git remote add up https://github.com/naibabiji/wp-panel && git fetch -q --depth 1 up HEAD
           if [ "${{ matrix.which }}" = fix ]; then git checkout -q origin/fix-enqueue-status-race; else git checkout -q FETCH_HEAD; fi
           echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
-          for i in 1 2 3 4 5 6 7 8; do
-            timeout 20m go test -race -count=5 -run "^TestUploadRestoreKeepsCompatibleResponseShape$" ./handlers/ > ../o$i.log 2>&1 || true
-            echo "run $i races $(grep -c 'WARNING: DATA RACE' ../o$i.log)"
+          go test -race -c -o /tmp/h.test ./handlers/
+          cd handlers
+          st=0; db=0; oth=0; any=0
+          for i in $(seq 1 40); do
+            timeout 5m /tmp/h.test -test.run '^TestUploadRestoreKeepsCompatibleResponseShape$' -test.count=1 > /tmp/o$i.log 2>&1 || true
+            if grep -q 'WARNING: DATA RACE' /tmp/o$i.log; then
+              any=$((any+1))
+              if grep -qE 'backup.go:[0-9]+|queue.go:[0-9]+' /tmp/o$i.log && grep -B2 -A12 'WARNING: DATA RACE' /tmp/o$i.log | grep -q 'queue.go'; then st=$((st+1)); fi
+              if grep -A12 'WARNING: DATA RACE' /tmp/o$i.log | grep -q 'database.Open'; then db=$((db+1)); fi
+            fi
           done
-          head -5 ../o1.log
-          cat ../o*.log | grep -E "^(--- FAIL|FAIL|ok)" | sort | uniq -c
-          for i in 1 2 3 4 5 6 7 8; do if grep -q 'WARNING: DATA RACE' ../o$i.log; then grep -h -A30 'WARNING: DATA RACE' ../o$i.log | head -90; break; fi; done
+          echo "CLASSIFY which=${{ matrix.which }} runs=40 racy=$any queue_involved=$st dbopen_involved=$db"
+          for i in $(seq 1 40); do if grep -q 'WARNING: DATA RACE' /tmp/o$i.log; then grep -h -A24 'WARNING: DATA RACE' /tmp/o$i.log | head -60; break; fi; done
