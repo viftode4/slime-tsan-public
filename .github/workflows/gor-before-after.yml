@@ -21,7 +21,7 @@ jobs:
           go test -race -c -o ../g.test ./grpc/
           cd grpc
           for i in $(seq 1 20); do
-            timeout 5m ../../g.test -test.run 'TestRun' -test.count=1 > ../../o$i.log 2>&1 || true
+            timeout 5m ../../g.test -test.run 'TestListen|TestRun' -test.count=1 > ../../o$i.log 2>&1 || true
             echo "run $i races $(grep -c 'WARNING: DATA RACE' ../../o$i.log) fails $(grep -c -- '--- FAIL' ../../o$i.log)"
           done
           cat ../../o*.log | grep -E "^(--- FAIL|FAIL|ok|PASS)" | sort | uniq -c
