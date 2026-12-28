@@ -1,0 +1,22 @@
+diff --git a/Modules/_collectionsmodule.c b/Modules/_collectionsmodule.c
+index a777d51..050dc68 100644
+--- a/Modules/_collectionsmodule.c
++++ b/Modules/_collectionsmodule.c
+@@ -2028,7 +2028,7 @@ dequeiter_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+              * per-object lock; the iterator isn't visible to any other threads
+              * yet.
+              */
+-            if (it->counter) {
++            if (it->counter || PyErr_Occurred()) {
+                 Py_DECREF(it);
+                 return NULL;
+             } else
+@@ -2178,7 +2178,7 @@ dequereviter_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+              * per-object lock; the iterator isn't visible to any other threads
+              * yet.
+              */
+-            if (it->counter) {
++            if (it->counter || PyErr_Occurred()) {
+                 Py_DECREF(it);
+                 return NULL;
+             } else
