@@ -1,0 +1,28 @@
+name: estuary-before-after
+on: workflow_dispatch
+jobs:
+  ba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [base, fix]
+    steps:
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: run
+        continue-on-error: true
+        run: |
+          git clone -q https://github.com/viftode4/connectors src
+          cd src; git remote add up https://github.com/estuary/connectors && git fetch -q --depth 1 up main
+          if [ "${{ matrix.which }}" = fix ]; then git checkout -q origin/fix-tunnel-err-race; else git checkout -q FETCH_HEAD; fi
+          echo "which ${{ matrix.which }} head $(git rev-parse --short HEAD) $(go version)"
+          go test -race -c -o $GITHUB_WORKSPACE/t.test ./go/network-tunnel/
+          cd go/network-tunnel
+          for i in $(seq 1 20); do
+            timeout 5m $GITHUB_WORKSPACE/t.test -test.count=1 > $GITHUB_WORKSPACE/o$i.log 2>&1 || true
+            echo "run $i races $(grep -c 'WARNING: DATA RACE' $GITHUB_WORKSPACE/o$i.log) fails $(grep -c -- '--- FAIL' $GITHUB_WORKSPACE/o$i.log)"
+          done
+          cat $GITHUB_WORKSPACE/o*.log | grep -E "^(--- FAIL|FAIL|ok|PASS)" | sort | uniq -c
+          for i in $(seq 1 20); do if grep -q 'WARNING: DATA RACE' $GITHUB_WORKSPACE/o$i.log; then grep -h -A30 'WARNING: DATA RACE' $GITHUB_WORKSPACE/o$i.log | head -70; break; fi; done
